@@ -147,22 +147,25 @@ zmieniają dźwięku. Przy półkach Q około 0,7 daje łagodne zbocze, a wyższ
 częstotliwości granicznej. 10 pasm to najwięcej, ile sprawdzono na sprzęcie; nie wiadomo, czy firmware
 przyjmie więcej. Wszystkie trzy typy filtrów zgadzają się co do bajtu z biblioteką aplikacji.
 
-**Limit 12 dB.** Biblioteka PEQ aplikacji sprawdza szczyt łącznej krzywej EQ. Jeśli przekracza
-+12 dB, przenosi część wzmocnienia z pierwszego filtra na koniec łańcucha, najpewniej po to, żeby
-sygnał nie przesterował się między filtrami. Brzmienie się nie zmienia. Same suwaki aplikacji
-dochodzą najwyżej do około +11,6 dB (wszystkie na +10), więc sama aplikacja nigdy tego progu nie
-przekracza. Z dodatkowym albo własnym pasmem to możliwe: wystarczy suwak na +6 i dodatkowe
-+6 dB na tej samej częstotliwości. To narzędzie nie potrafi odtworzyć co do bajtu tego, co
-biblioteka zapisuje powyżej tej granicy, dlatego `make-preset` odrzuca presety ze szczytem
-powyżej 11,9 dB. Chodzi o zgodność z aplikacją, nie o brzmienie. Jeśli dostaniesz taką odmowę,
-zmniejsz podbicia, które sumują się w szczycie: własne pasma albo wzmocnienie dodatkowego pasma
-i najbliższy mu suwak.
+**Duże podbicia i głębokie cięcia.** Procesor liczy na liczbach stałoprzecinkowych, więc
+biblioteka PEQ aplikacji pilnuje, żeby sygnał w każdym filtrze mieścił się w zakresie. Jeśli
+łączna krzywa EQ ma szczyt powyżej +12 dB, biblioteka obniża poziom na początku łańcucha
+i podnosi go o tyle samo na końcu, ale najwyżej o 6 dB: powyżej około +18 dB preset gra ciszej,
+niż wynika z jego krzywej. Jeśli przez głębokie cięcie dotychczasowa część
+łańcucha przekroczyłaby ten sam poziom, biblioteka zapisuje ten filtr inaczej. Do +18 dB
+brzmienie się nie zmienia, zmieniają się tylko zapisane liczby. Same suwaki aplikacji dochodzą
+najwyżej do około +11,6 dB, więc w aplikacji chodzi głównie o głębokie cięcia; z dodatkowym pasmem
+albo z własnymi pasmami możliwe jest jedno i drugie. Narzędzie odtwarza oba zachowania. Odmawia w dwóch
+rzadkich przypadkach. Pierwszy to cięcie tuż przy progu, gdy nie da się ustalić, którą drogę
+wybierze biblioteka: wystarczy zmienić suwak o 1 dB albo dodatkowe lub własne pasmo o 0,1 dB.
+Drugi to własne pasma, które w jednym miejscu sumują tyle podbić, że łączne wzmocnienie nie
+mieści się w formacie liczb słuchawek.
 
 Współczynniki liczy generator wbudowany w narzędzie (`a1000eq/peq.py`, czysty Python). Powstał
 przez porównywanie danych wejściowych i wyników biblioteki PEQ z aplikacji Technics i odtwarza
-jej wyniki co do bajtu (poniżej limitu 12 dB). Zanim `make-preset` zaufa generatorowi, generuje
-od nowa współczynniki każdego oryginalnego slotu z Twojej kopii. Jeśli choć jeden nie zgadza
-się **co do bajtu** z tym, co zapisały słuchawki, niczego nie tworzy.
+co do bajtu każdy rekord wzorcowy, także w obu opisanych wyżej przypadkach. Zanim `make-preset`
+zaufa generatorowi, generuje od nowa współczynniki każdego oryginalnego slotu z Twojej kopii.
+Jeśli choć jeden nie zgadza się **co do bajtu** z tym, co zapisały słuchawki, niczego nie tworzy.
 
 ## Wskazówki
 

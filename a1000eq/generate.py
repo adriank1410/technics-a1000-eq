@@ -29,10 +29,13 @@ class GenError(RuntimeError):
 
 def generate(bands: list[tuple[int, float, float, float]]) -> bytes:
     """Coefficient record (rate blocks 1, 2, 5, 6) for bands in app order."""
-    if peq.peak(bands) > peq.MAX_PEAK_DB:
-        raise GenError(f"the combined EQ curve peaks above {peq.MAX_PEAK_DB:.1f} dB; there the app's "
-                       "library rescales its filters in a way this tool does not reproduce. "
-                       "Lower the boosts that stack at the peak (your own bands, or the extra band and the nearest slider)")
+    if peq.overflows(bands):
+        raise GenError("the boosts stack too high for the headset's number format; "
+                       "lower the boosts that overlap at the peak")
+    if peq.ambiguous(bands):
+        raise GenError("one cut sits right at the level where the app's library changes how it stores "
+                       "the filters, and which way it goes there is not known; change a slider by 1 dB, "
+                       "or the extra band or one of your own bands by 0.1 dB")
     return peq.coefficients(bands)
 
 
@@ -44,7 +47,7 @@ def self_test(mac: str) -> list[int]:
         if not orig:
             continue
         coef, ui, _ = orig
-        bands = p.slider_bands(p.sliders_from_ui(ui))       # app sliders alone stay below the peak limit
+        bands = p.slider_bands(p.sliders_from_ui(ui))
         order = [r for r, _ in p.coef_rates(coef)]
         if p.reorder_rates(peq.coefficients(bands), order) != coef:
             raise GenError(f"self-test failed: regenerated Custom {slot} differs from the headset's copy; "

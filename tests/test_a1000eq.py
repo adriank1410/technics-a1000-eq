@@ -263,6 +263,12 @@ GOLDEN = {
                             "13bad4055e1b7bbc15280b0a0c1403ffbf6edf368c941f8e5026d06b6357942d"),
     "near_limit_11_8_db": ([-10, 10, 10, 10, 10, 10, 10, 8], (3000.0, 0.3, 1.0),
                            "bc721874d56fdff61880201fb9e2a2c637bf08e40d74963a73b48977fd4c48b3"),
+    # combined peak above +12 dB: the library lowers the headroom
+    "above_12_db": ([10] * 8, (20000.0, 6.0, 0.3),
+                    "5b87487cc59bae443d42d9f4a817f603742bd1395d79c68f5f697ac71acaf4fe"),
+    # deep cuts: the library keeps a band's b0 in the chain
+    "cut_kept_raw": ([9, 3, -9, 0, -8, -5, -10, 9], (15861.4, -10.0, 0.66),
+                     "b360dbbeedc9ace16e4200dc7efa72ccaac236f3b0377f5f93277958bf1e3be0"),
 }
 
 
@@ -284,18 +290,28 @@ class PeqTest(unittest.TestCase):
               "peaking:1800:-2.5:4", "peaking:5600:-4:5", "peaking:9200:-3:3", "peaking:400:-1.5:1",
               "peaking:14000:-5:2.5", "high_shelf:10000:-6:0.8"],
              "ed26a5d1efa7a459c70185ce7a6d104ec052d976b3c41200470829feffacabc5"),
+            (["high_shelf:10281.9:-6.2:4.77", "peaking:66.8:-6.3:1.25"],      # raw cut at 88.2/96 kHz only
+             "ec514efd9ff256da52750c98458416d280e4fbfa261081d92566c1809f337f07"),
+            (["high_shelf:456.6:7.3:7.28", "high_shelf:3279.4:-5.5:3.91"],     # peak above +18 dB: gain capped
+             "4583121ed23e03f5fe8469e8facca58b5491b86ed7e220120fa3fb1424ab8d59"),
         ):
             bands = [parse_band(x) for x in specs]
             full = bands + [NEUTRAL] * (10 - len(bands))
             self.assertEqual(hashlib.sha256(peq.coefficients(full)).hexdigest(), digest, specs)
 
-    def test_peak_limit(self):
-        self.assertLess(peq.peak([(p.PEAKING, 1000.0, 11.8, 3.0)]), peq.MAX_PEAK_DB)
-        self.assertGreater(peq.peak([(p.PEAKING, 1000.0, 12.0, 3.0)]), peq.MAX_PEAK_DB)
+    def test_ambiguous_threshold_refused(self):
+        near = [(p.LOW_SHELF, 200.0, 11.5, 0.7), (p.HIGH_SHELF, 12000.0, -2.9806, 0.5)]   # level within 0.002 of 4
+        self.assertTrue(peq.ambiguous(near))
         with self.assertRaises(GenError):
-            generate([(p.PEAKING, 1000.0, 12.0, 3.0)])
-        with self.assertRaises(GenError):                       # two low shelves stack to +14 dB at 0 Hz
-            generate([(p.LOW_SHELF, 20.0, 7.0, 0.5)] * 2)
+            generate(near)
+        self.assertFalse(peq.ambiguous(p.slider_bands([10] * 8)))
+
+    def test_gain_overflow_refused(self):
+        stacked = [(p.HIGH_SHELF, 20.0, 10.0, 0.7)] * 4               # overall gain about 3.1 > 1
+        self.assertTrue(peq.overflows(stacked))
+        with self.assertRaises(GenError):
+            generate(stacked)
+        self.assertFalse(peq.overflows(p.slider_bands([10] * 8) + [(p.PEAKING, 20000.0, 6.0, 0.3)]))
 
 
 class GeneratorTest(unittest.TestCase):
@@ -314,7 +330,7 @@ class GeneratorTest(unittest.TestCase):
         self.assertEqual(p.band_count(store.unb64(e["coef"])), 10)
         self.assertEqual(e["self_test_slots"], [1, 2, 3])
         for bad in (["--extra", "6250:-30:3"], ["--extra", "5:-3:3"], ["--extra", "6250:-3:3", "--extra", "500:1:1"],
-                    ["--set", "12k=40"], ["--set", "8k=10", "--set", "12k=10", "--extra", "10000:6:1"]):
+                    ["--set", "12k=40"]):
             code, _ = run("make-preset", MAC, "bad", "--base-slot", "3", *bad)
             self.assertIsNotNone(code, bad)
         self.assertNotIn("bad", store.presets(MAC))
@@ -337,7 +353,7 @@ class GeneratorTest(unittest.TestCase):
         self.assertEqual(p.sliders_from_ui(ui), [0.0] * 8)            # the app shows flat sliders
         for bad in (["--band", "notch:1000:-3:2"], ["--band", "peaking:1000:-3"], ["--band", "peaking:1000:15:2"],
                     ["--band", "peaking:1000:-3:2", "--extra", "500:1:1"], ["--band", "peaking:1000:-3:2"] * 11,
-                    ["--band", "peaking:1000:-3:2", "--set", "8k=0"], ["--band", "peaking:1000:10:1", "--band", "peaking:1000:3:1"]):
+                    ["--band", "peaking:1000:-3:2", "--set", "8k=0"]):
             code, _ = run("make-preset", MAC, "bad", *bad)
             self.assertIsNotNone(code, bad)
         self.assertNotIn("bad", store.presets(MAC))

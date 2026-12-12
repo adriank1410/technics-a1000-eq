@@ -142,21 +142,24 @@ For shelves, Q around 0.7 gives a smooth slope; a higher Q adds a bump near the 
 10 is the largest band count tested on hardware; whether the firmware takes more is not known.
 All three filter types match the app's library byte for byte.
 
-**The 12 dB limit.** The app's PEQ library looks at the peak of the combined EQ curve. If it is
-higher than +12 dB, the library moves some gain from the first filter to the end of the chain,
-presumably so the signal does not clip between filters. The sound stays the same. The app's own
-sliders top out at about +11.6 dB (all at +10), so the app alone never gets there. With an
-extra or own band you can: a slider at +6 plus an extra +6 dB at the same frequency is already
-enough. This tool cannot produce, byte for byte, what the library stores above that point, so
-`make-preset` refuses presets that peak above 11.9 dB; it is about matching the app, not about
-the sound. If you get that refusal, lower the boosts that stack at the peak: your own bands, or
-the extra band's gain and the slider nearest to it.
+**Big boosts and deep cuts.** The DSP works in fixed point, so the app's PEQ library keeps the
+signal inside each filter in range. If the combined EQ curve peaks above +12 dB, it lowers the
+level at the start of the chain and raises it by the same amount at the end, but by 6 dB at
+most: above about +18 dB the preset plays quieter than its curve says. If a deep cut would
+push the chain built so far past that same level, it stores that filter differently. Up to +18 dB
+the sound stays the same; only the stored numbers change. The app's own sliders top out at
+about +11.6 dB, so in the app this mostly matters with deep cuts; with the extra band or your own
+bands it can happen either way. The tool reproduces both behaviours. It refuses two rare cases:
+a cut that lands within a hair of the switching point, where it cannot tell which way the
+library goes (change a slider by 1 dB, or the extra band or one of your own bands by 0.1 dB), and
+own bands that stack so many boosts in one place that the overall gain no longer fits the
+headset's number format.
 
 The coefficients come from a generator built into the tool (`a1000eq/peq.py`, plain Python).
-It was written by comparing inputs and outputs of the Technics app's own PEQ library and
-reproduces its output byte for byte (below the 12 dB limit). Before it trusts the generator,
-`make-preset` regenerates every original slot from your backup. Unless all of them match what
-the headphones stored **byte for byte**, it refuses to create anything.
+It was written by comparing inputs and outputs of the Technics app's own PEQ library, and it
+reproduces every reference record byte for byte, including both cases above. Before it trusts
+the generator, `make-preset` regenerates every original slot from your backup. Unless all of
+them match what the headphones stored **byte for byte**, it refuses to create anything.
 
 ## Tips
 
