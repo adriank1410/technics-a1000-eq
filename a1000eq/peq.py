@@ -49,6 +49,11 @@ def biquad(typ: int, fs: float, freq: float, gain: float, q: float) -> tuple[lis
         b = [A * ((A + 1) - (A - 1) * c + sq), 2 * A * ((A - 1) - (A + 1) * c),
              A * ((A + 1) - (A - 1) * c - sq)]
         a = [(A + 1) + (A - 1) * c + sq, -2 * ((A - 1) + (A + 1) * c), (A + 1) + (A - 1) * c - sq]
+    elif typ == p.HIGH_SHELF:
+        sq = 2 * math.sqrt(A) * alpha
+        b = [A * ((A + 1) + (A - 1) * c + sq), -2 * A * ((A - 1) + (A + 1) * c),
+             A * ((A + 1) + (A - 1) * c - sq)]
+        a = [(A + 1) - (A - 1) * c + sq, 2 * ((A - 1) - (A + 1) * c), (A + 1) - (A - 1) * c - sq]
     else:
         raise ValueError(f"band type {typ} is not supported")
     return [x / a[0] for x in b], [x / a[0] for x in a]
@@ -77,7 +82,8 @@ def peak(bands: list[tuple[int, float, float, float]]) -> float:
                 lo = m1
             else:
                 hi = m2
-        best = max(best, mags[i], _magnitude(coefs, fs, (lo + hi) / 2))
+        best = max(best, mags[i], _magnitude(coefs, fs, (lo + hi) / 2),
+                   _magnitude(coefs, fs, 0.0))                       # stacked low shelves peak at 0 Hz
     return 20 * math.log10(best)
 
 

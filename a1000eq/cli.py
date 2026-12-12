@@ -8,7 +8,7 @@ import time
 from . import device as dev
 from . import protocol as p
 from . import store
-from .generate import GenError, check_sliders, make_preset, parse_extra
+from .generate import GenError, check_sliders, make_parametric, make_preset, parse_band, parse_extra
 from .transport import BridgeError, Blocked, Link, Policy
 
 
@@ -34,7 +34,7 @@ def slot_state(mac: str, slot: int, coef: bytes, ui: bytes) -> str:
     if w and (coef, ui) == (store.unb64(w["coef"]), store.unb64(w["ui"])):
         return f"written by this tool: {w['what']}"
     if len(coef) == p.COEF_9:
-        return "changed in the app (9 bands; any extra band is gone)"
+        return "changed in the app (9 bands; any extra or own bands are gone)"
     return "unknown content"
 
 
@@ -116,7 +116,7 @@ def cmd_write(a) -> None:
         if a.select:
             dev.select_group(link, p.GROUP_INDEX[a.slot])
             print(f"Custom {a.slot} is now active (index {dev.active_group(link)})")
-    print("In the app only switch presets: moving a slider rewrites the slot without the extra band.")
+    print("In the app only switch presets: moving a slider rewrites the slot with the app's own bands.")
 
 
 def cmd_restore(a) -> None:
@@ -160,12 +160,24 @@ def cmd_presets(a) -> None:
     if not data:
         print("no presets yet: see `make-preset`")
     for name, e in data.items():
+        if e.get("bands"):
+            bands = "\n   ".join(f"{t} {f:g} Hz {g:+g} dB Q{q:g}" for t, f, g, q in e["bands"])
+            print(f"{name}: {e['desc']}\n   own bands (app sliders at 0):\n   {bands}")
+            continue
         extra = ", ".join(f"{f:g} Hz {g:+g} dB Q{q:g}" for f, g, q in e["extra"]) or "none"
         sl = " ".join(f"{l}:{v:+g}" for l, v in zip(p.SLIDER_LABELS, e["sliders"]))
         print(f"{name}: {e['desc']}\n   sliders {sl}\n   extra band: {extra}")
 
 
 def cmd_make_preset(a) -> None:
+    if a.band:
+        if a.set or a.extra:
+            fail("--band replaces the app's sliders; it cannot be combined with --set or --extra")
+        bands = [parse_band(x) for x in a.band]
+        entry = make_parametric(a.mac, a.name, bands, a.desc or a.name)
+        print(f"preset {a.name} saved: {len(bands)} own band{'s' if len(bands) != 1 else ''}, app sliders at 0 "
+              f"(self-test matched Custom {entry['self_test_slots']} byte for byte)")
+        return
     try:
         if a.sliders:
             sliders = [float(x) for x in a.sliders.replace(",", " ").split()]
@@ -221,6 +233,9 @@ def main(argv=None) -> None:
     src = sp.add_mutually_exclusive_group(required=True)
     src.add_argument("--base-slot", type=int, choices=[1, 2, 3], help="start from this slot's original sliders")
     src.add_argument("--sliders", help="8 values: 110 250 500 1k 2.5k 4k 8k 12k")
+    src.add_argument("--band", action="append", metavar="TYPE:FREQ:GAIN:Q",
+                     help="own band instead of the app's sliders (up to 10), "
+                          "TYPE peaking, low_shelf or high_shelf, e.g. peaking:6250:-3:3")
     sp.add_argument("--set", action="append", metavar="LABEL=GAIN", help="change one slider, e.g. 12k=-6")
     sp.add_argument("--extra", action="append", metavar="FREQ:GAIN:Q", help="extra peaking band, e.g. 6250:-3:3")
     sp.add_argument("--desc")

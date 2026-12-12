@@ -5,14 +5,14 @@
 A small macOS command-line tool for the custom EQ slots of the **Technics EAH-A1000** headphones.
 
 The Technics Audio Connect app gives you 8 sliders at fixed frequencies. The headphones run a
-parametric EQ underneath and accept one more band than the app can show. This tool lets you add
-that band, for example a narrow cut at a frequency no slider reaches, and keep using the app
-as usual to switch presets.
+parametric EQ underneath. This tool lets you add one more band than the app can show, for
+example a narrow cut at a frequency no slider reaches, or replace the sliders with up to 10
+parametric bands of your own. You keep using the app as usual to switch presets.
 
 What it does:
 
 - reads the firmware, battery and all three Custom slots, and keeps a backup of them (read-only);
-- makes a preset from your own slider values plus one extra band;
+- makes a preset from your own slider values plus one extra band, or from up to 10 bands of your own;
 - stores a preset in **Custom 1 or 2**, checks it by reading it back and can make it active;
 - puts the original slot back at any time;
 - switches the active Custom preset.
@@ -42,6 +42,30 @@ records in the headphones' settings memory:
 
 The tool writes 10-band coefficients together with a 9-band UI record in the app's own format,
 so the app keeps working. The extra band stays invisible there.
+
+## What the app's sliders really do
+
+The 8 sliders are fixed filters. The app turns them into 9 bands. A *peaking* band is a bell
+around one frequency; a *low shelf* lifts or lowers everything below its frequency (a *high
+shelf* everything above); a higher *Q* means a narrower band.
+
+| Slider | Filter | Q | Width |
+|---|---|---|---|
+| 110 Hz | low shelf at 110 Hz, plus a hidden peaking band at 20 Hz | 1 | shelf; the 20 Hz band about 1.4 octaves |
+| 250, 500, 1k | peaking | 3 | about 0.5 octave |
+| 2.5k, 4k, 8k, 12k | peaking | 3.5 | about 0.4 octave |
+
+What follows from that:
+
+- **The 110 Hz slider is a bass shelf.** At +6 it adds about 5.9 dB at 50 Hz but only 2.9 dB
+  at 110 Hz itself. The hidden 20 Hz band gets minus half of that slider's value, so the boost
+  eases off at the very bottom: +3.1 dB at 20 Hz in the same example, instead of about +6.
+- **There are gaps between sliders.** The bands are narrow, so the space between two sliders is
+  barely reachable. With 4k and 8k both at +6, 5–6.3 kHz rises by only about 1.5–2 dB; with 1k
+  and 2.5k at +6, 1.5 kHz rises by about 1.3 dB. A peak or dip in such a gap is what the extra
+  band is for.
+- Every Custom preset is computed with a fixed −7.5 dB pre-gain, and the coefficients are
+  stored for four sample rates (44.1, 48, 88.2 and 96 kHz).
 
 ## Requirements
 
@@ -91,24 +115,69 @@ python3 -m a1000eq restore AA:BB:CC:DD:EE:FF --slot 1    # put the original slot
 
 `make-preset` options:
 
-- `--base-slot N` or `--sliders "2 0 1 2 -3 2 0 -7"` (one of the two is required): start from the original sliders of Custom N, or give all 8 sliders yourself, in the order 110, 250, 500, 1k, 2.5k, 4k, 8k, 12k;
+- `--base-slot N` or `--sliders "2 0 1 2 -3 2 0 -7"` (one of the two is required, or `--band`, see below): start from the original sliders of Custom N, or give all 8 sliders yourself, in the order 110, 250, 500, 1k, 2.5k, 4k, 8k, 12k;
 - `--set 12k=-6`: change one slider (repeatable);
 - `--extra FREQ:GAIN:Q`: one extra peaking band (frequency 20–20000 Hz, gain −12…+6 dB, Q 0.3–10).
 
-Slider values are whole dB from −10 to +10, like the app's. If all the boosts together lift the
-response by more than about 12 dB, `make-preset` refuses: the app then lowers the overall level
-in a way this tool does not reproduce.
+Slider values are whole dB from −10 to +10, like the app's.
+
+### Full parametric mode: up to 10 bands of your own
+
+The headphones do not know about sliders; they just play a list of filters. With `--band`
+instead of `--base-slot`/`--sliders`, the preset uses only your own bands, up to 10, and the
+app shows all sliders at 0:
+
+```sh
+python3 -m a1000eq make-preset AA:BB:CC:DD:EE:FF my-peq \
+    --band low_shelf:80:4:0.7 --band peaking:2800:-2:2 --band peaking:6250:-3:3 \
+    --band high_shelf:10000:-2:0.8
+python3 -m a1000eq live AA:BB:CC:DD:EE:FF --preset my-peq      # listen first
+python3 -m a1000eq write AA:BB:CC:DD:EE:FF --slot 2 --preset my-peq --select
+```
+
+`--band TYPE:FREQ:GAIN:Q`, repeatable up to 10 times: TYPE is `peaking`, `low_shelf` or
+`high_shelf`; frequency 20–20000 Hz, gain −12…+10 dB, Q 0.3–10. It cannot be combined with
+`--set` or `--extra`. Unused bands are filled with 0 dB bands, which pass the signal unchanged.
+For shelves, Q around 0.7 gives a smooth slope; a higher Q adds a bump near the corner frequency.
+10 is the largest band count tested on hardware; whether the firmware takes more is not known.
+All three filter types match the app's library byte for byte.
+
+**The 12 dB limit.** The app's PEQ library looks at the peak of the combined EQ curve. If it is
+higher than +12 dB, the library moves some gain from the first filter to the end of the chain,
+presumably so the signal does not clip between filters. The sound stays the same. The app's own
+sliders top out at about +11.6 dB (all at +10), so the app alone never gets there. With an
+extra or own band you can: a slider at +6 plus an extra +6 dB at the same frequency is already
+enough. This tool cannot produce, byte for byte, what the library stores above that point, so
+`make-preset` refuses presets that peak above 11.9 dB; it is about matching the app, not about
+the sound. If you get that refusal, lower the boosts that stack at the peak: your own bands, or
+the extra band's gain and the slider nearest to it.
 
 The coefficients come from a generator built into the tool (`a1000eq/peq.py`, plain Python).
 It was written by comparing inputs and outputs of the Technics app's own PEQ library and
-reproduces its output byte for byte (below the 12 dB limit above). Before it trusts the generator, `make-preset` regenerates every
-original slot from your backup. Unless all of them match what the headphones stored **byte for
-byte**, it refuses to create anything.
+reproduces its output byte for byte (below the 12 dB limit). Before it trusts the generator,
+`make-preset` regenerates every original slot from your backup. Unless all of them match what
+the headphones stored **byte for byte**, it refuses to create anything.
+
+## Tips
+
+- **Listen before you write.** `live` applies a preset until you switch presets or power off,
+  without storing anything.
+- **Compare two versions.** Put them in Custom 1 and Custom 2 and switch with `select` or in the
+  app. Small changes (1 dB at 12 kHz, say) are easier to judge back to back.
+- **Use the extra band for what the sliders cannot do:** a narrow cut between two sliders, or
+  a cut narrower than a slider. Higher Q means narrower: Q 3 is about half an octave, Q 1 about
+  1.4 octaves. Cuts are safer than boosts.
+- **One listener's example:** sliders 110 +2, 250 0, 500 +1, 1k +2, 2.5k −3, 4k +2, 8k 0,
+  12k −6, plus 6250 Hz −3 dB Q 3 to soften harsh hi-hats. Taste varies; treat it as a starting
+  point:
+  `python3 -m a1000eq make-preset AA:BB:CC:DD:EE:FF example --sliders "2 0 1 2 -3 2 0 -6" --extra 6250:-3:3`
+- Before each session on the Mac, turn Bluetooth off on the phone; when you are done, connect
+  the phone again and the app shows your presets as before.
 
 ## Things to know
 
 - **In the app, only switch presets.** Moving a slider makes the app rewrite the slot with its
-  own 9 bands, and the extra band is gone. If the app asks whether to save changes, answer no.
+  own 9 bands, and the extra band (or all your own bands) is gone. If the app asks whether to save changes, answer no.
   `check` tells you whether a slot still holds what this tool wrote.
 - `write` only overwrites a slot that holds the original or what this tool wrote last. If the
   app changed the slot, run `restore` first.

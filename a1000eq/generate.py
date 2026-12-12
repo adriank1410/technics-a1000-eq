@@ -17,6 +17,10 @@ EXTRA_FREQ = (20.0, 20000.0)
 EXTRA_GAIN = (-12.0, 6.0)
 EXTRA_Q = (0.3, 10.0)
 MAX_EXTRA = 1                       # 9 app bands + 1 extra = 10, the largest count verified
+MAX_BANDS = 10                      # parametric mode: own bands, the largest count verified
+BAND_TYPES = {"peaking": p.PEAKING, "low_shelf": p.LOW_SHELF, "high_shelf": p.HIGH_SHELF}
+BAND_GAIN = (-12.0, 10.0)           # checked against the app's library; on hardware only up to +6 so far
+NEUTRAL = (p.PEAKING, 1000.0, 0.0, 1.0)   # 0 dB: passes the signal unchanged
 
 
 class GenError(RuntimeError):
@@ -26,8 +30,9 @@ class GenError(RuntimeError):
 def generate(bands: list[tuple[int, float, float, float]]) -> bytes:
     """Coefficient record (rate blocks 1, 2, 5, 6) for bands in app order."""
     if peq.peak(bands) > peq.MAX_PEAK_DB:
-        raise GenError(f"the combined boost peaks above {peq.MAX_PEAK_DB:.1f} dB; the app's library "
-                       "then lowers the level in a way this tool does not reproduce. Lower some boosts")
+        raise GenError(f"the combined EQ curve peaks above {peq.MAX_PEAK_DB:.1f} dB; there the app's "
+                       "library rescales its filters in a way this tool does not reproduce. "
+                       "Lower the boosts that stack at the peak (your own bands, or the extra band and the nearest slider)")
     return peq.coefficients(bands)
 
 
@@ -68,6 +73,39 @@ def parse_extra(text: str) -> tuple[int, float, float, float]:
         if not lo <= v <= hi:
             raise GenError(f"extra band {name} {v:g} is outside {lo:g}..{hi:g}")
     return (p.PEAKING, f, g, q)
+
+
+def parse_band(text: str) -> tuple[int, float, float, float]:
+    parts = text.split(":")
+    try:
+        typ = BAND_TYPES[parts[0]]
+        f, g, q = (float(x) for x in parts[1:])
+    except (KeyError, ValueError):
+        raise GenError(f"--band expects TYPE:FREQ:GAIN:Q with TYPE one of {', '.join(BAND_TYPES)}, "
+                       f"e.g. peaking:6250:-3:3 (got {text!r})")
+    for v, (lo, hi), name in ((f, EXTRA_FREQ, "frequency"), (g, BAND_GAIN, "gain"), (q, EXTRA_Q, "Q")):
+        if not lo <= v <= hi:
+            raise GenError(f"band {name} {v:g} is outside {lo:g}..{hi:g}")
+    return (typ, f, g, q)
+
+
+def make_parametric(mac: str, name: str, bands: list[tuple[int, float, float, float]], desc: str) -> dict:
+    """Up to 10 own bands instead of the app's; the app then shows all sliders at 0."""
+    if not 1 <= len(bands) <= MAX_BANDS:
+        raise GenError(f"give 1 to {MAX_BANDS} bands")
+    slots = self_test(mac)
+    coef = generate(bands + [NEUTRAL] * (MAX_BANDS - len(bands)))     # 10 bands: a verified record size
+    entry = {
+        "desc": desc,
+        "sliders": [0.0] * 8,
+        "extra": [],
+        "bands": [[p.TYPE_NAMES[t], f, g, q] for t, f, g, q in bands],
+        "coef": store.b64(coef),
+        "self_test_slots": slots,
+        "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    store.save_preset(mac, name, entry)
+    return entry
 
 
 def make_preset(mac: str, name: str, sliders: list[float],

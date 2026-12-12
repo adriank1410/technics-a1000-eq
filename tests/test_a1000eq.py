@@ -15,7 +15,7 @@ from helpers import APP_ORDER, HERE, MAC, SLIDERS, Env, app_slot  # noqa: E402
 
 from a1000eq import cli, peq, store  # noqa: E402
 from a1000eq import protocol as p  # noqa: E402
-from a1000eq.generate import GenError, generate  # noqa: E402
+from a1000eq.generate import NEUTRAL, GenError, generate, parse_band  # noqa: E402
 from a1000eq.transport import Blocked, Policy  # noqa: E402
 
 ROOT = Path(HERE).parent
@@ -275,11 +275,27 @@ class PeqTest(unittest.TestCase):
         self.assertEqual(hashlib.sha256(peq.coefficients([(p.PEAKING, 1000, 6, 3.0)], 0)).hexdigest(),
                          "85d19c730eb2f80cb01fbf9088dbd3d54313b1043f04f864b75dbdfdd9c3d97e")
 
+    def test_parametric_matches_the_app_library(self):
+        # own bands in the form make-preset --band stores them: padded with 0 dB bands to 10
+        for specs, digest in (
+            (["low_shelf:60:4:0.7", "peaking:5800:-3.5:4", "high_shelf:11000:-2:0.8"],
+             "2e0d80878eecf22395d82a57bb802d47ec8d18addc606985fab75630ea80870c"),
+            (["low_shelf:80:5:0.7", "peaking:3200:3:2", "peaking:160:2:1.4", "peaking:650:0:2",
+              "peaking:1800:-2.5:4", "peaking:5600:-4:5", "peaking:9200:-3:3", "peaking:400:-1.5:1",
+              "peaking:14000:-5:2.5", "high_shelf:10000:-6:0.8"],
+             "ed26a5d1efa7a459c70185ce7a6d104ec052d976b3c41200470829feffacabc5"),
+        ):
+            bands = [parse_band(x) for x in specs]
+            full = bands + [NEUTRAL] * (10 - len(bands))
+            self.assertEqual(hashlib.sha256(peq.coefficients(full)).hexdigest(), digest, specs)
+
     def test_peak_limit(self):
         self.assertLess(peq.peak([(p.PEAKING, 1000.0, 11.8, 3.0)]), peq.MAX_PEAK_DB)
         self.assertGreater(peq.peak([(p.PEAKING, 1000.0, 12.0, 3.0)]), peq.MAX_PEAK_DB)
         with self.assertRaises(GenError):
             generate([(p.PEAKING, 1000.0, 12.0, 3.0)])
+        with self.assertRaises(GenError):                       # two low shelves stack to +14 dB at 0 Hz
+            generate([(p.LOW_SHELF, 20.0, 7.0, 0.5)] * 2)
 
 
 class GeneratorTest(unittest.TestCase):
@@ -300,6 +316,29 @@ class GeneratorTest(unittest.TestCase):
         for bad in (["--extra", "6250:-30:3"], ["--extra", "5:-3:3"], ["--extra", "6250:-3:3", "--extra", "500:1:1"],
                     ["--set", "12k=40"], ["--set", "8k=10", "--set", "12k=10", "--extra", "10000:6:1"]):
             code, _ = run("make-preset", MAC, "bad", "--base-slot", "3", *bad)
+            self.assertIsNotNone(code, bad)
+        self.assertNotIn("bad", store.presets(MAC))
+
+    def test_parametric_preset_write(self):
+        run("probe", MAC)
+        code, out = run("make-preset", MAC, "own", "--band", "low_shelf:60:4:0.7",
+                        "--band", "peaking:5800:-3.5:4", "--band", "high_shelf:11000:-2:0.8")
+        self.assertIsNone(code, out)
+        e = store.presets(MAC)["own"]
+        self.assertEqual(p.band_count(store.unb64(e["coef"])), 10)
+        self.assertEqual(e["sliders"], [0.0] * 8)
+        self.assertEqual(len(e["bands"]), 3)
+        self.assertEqual(hashlib.sha256(store.unb64(e["coef"])).hexdigest(),
+                         "2e0d80878eecf22395d82a57bb802d47ec8d18addc606985fab75630ea80870c")
+        code, out = run("write", MAC, "--slot", "1", "--preset", "own")
+        self.assertIsNone(code, out)
+        coef, ui = self.env.slot(1)
+        self.assertEqual(len(coef), p.COEF_10)
+        self.assertEqual(p.sliders_from_ui(ui), [0.0] * 8)            # the app shows flat sliders
+        for bad in (["--band", "notch:1000:-3:2"], ["--band", "peaking:1000:-3"], ["--band", "peaking:1000:15:2"],
+                    ["--band", "peaking:1000:-3:2", "--extra", "500:1:1"], ["--band", "peaking:1000:-3:2"] * 11,
+                    ["--band", "peaking:1000:-3:2", "--set", "8k=0"], ["--band", "peaking:1000:10:1", "--band", "peaking:1000:3:1"]):
+            code, _ = run("make-preset", MAC, "bad", *bad)
             self.assertIsNotNone(code, bad)
         self.assertNotIn("bad", store.presets(MAC))
 

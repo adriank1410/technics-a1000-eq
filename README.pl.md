@@ -5,14 +5,15 @@
 Proste narzędzie wiersza poleceń na macOS do własnych presetów EQ w słuchawkach **Technics EAH-A1000**.
 
 Aplikacja Technics Audio Connect daje 8 suwaków na stałych częstotliwościach. Pod spodem
-słuchawki mają korektor parametryczny i przyjmują o jedno pasmo więcej, niż aplikacja potrafi
-pokazać. To narzędzie pozwala je dodać, na przykład wąskie cięcie w miejscu, do którego nie
-sięga żaden suwak. Presety nadal przełączasz w aplikacji.
+słuchawki mają korektor parametryczny. To narzędzie pozwala dodać o jedno pasmo więcej, niż
+aplikacja potrafi pokazać, na przykład wąskie cięcie w miejscu, do którego nie sięga żaden
+suwak, albo zastąpić suwaki maksymalnie 10 własnymi pasmami parametrycznymi. Presety nadal
+przełączasz w aplikacji.
 
 Co potrafi:
 
 - odczytać firmware, baterię i wszystkie trzy sloty Custom oraz zachować ich kopię (tylko odczyt);
-- przygotować preset z Twoich suwaków i jednego dodatkowego pasma;
+- przygotować preset z Twoich suwaków i jednego dodatkowego pasma albo z maksymalnie 10 własnych pasm;
 - zapisać preset w **Custom 1 albo 2**, sprawdzić zapis ponownym odczytem i od razu go włączyć;
 - w każdej chwili przywrócić oryginalny slot;
 - przełączyć aktywny preset Custom.
@@ -42,6 +43,32 @@ to w pamięci ustawień dwa rekordy:
 
 Narzędzie zapisuje 10-pasmowe współczynniki razem z 9-pasmowym rekordem UI w formacie
 aplikacji, dzięki czemu aplikacja działa dalej. Dodatkowego pasma po prostu w niej nie widać.
+
+## Co naprawdę robią suwaki aplikacji
+
+8 suwaków to stałe filtry. Aplikacja zamienia je na 9 pasm. Pasmo *peaking* to „dzwon” wokół
+jednej częstotliwości; *półka niskotonowa* (low shelf) podnosi albo obniża wszystko poniżej swojej
+częstotliwości, a *półka wysokotonowa* (high shelf) wszystko powyżej; im wyższe *Q*, tym węższe
+pasmo.
+
+| Suwak | Filtr | Q | Szerokość |
+|---|---|---|---|
+| 110 Hz | półka niskotonowa przy 110 Hz oraz ukryte pasmo peaking przy 20 Hz | 1 | półka; pasmo 20 Hz około 1,4 oktawy |
+| 250, 500, 1k | peaking | 3 | około 0,5 oktawy |
+| 2.5k, 4k, 8k, 12k | peaking | 3,5 | około 0,4 oktawy |
+
+Co z tego wynika:
+
+- **Suwak 110 Hz to półka basowa.** Ustawiony na +6 podnosi poziom przy 50 Hz o około 5,9 dB,
+  ale przy samych 110 Hz tylko o 2,9 dB. Ukryte pasmo przy 20 Hz dostaje minus połowę wartości
+  tego suwaka, więc na samym dole podbicie słabnie: w tym przykładzie +3,1 dB przy 20 Hz zamiast
+  około +6.
+- **Między suwakami są luki.** Pasma są wąskie, więc przestrzeń między dwoma suwakami jest
+  prawie poza zasięgiem. Gdy 4k i 8k są na +6, poziom w zakresie 5–6,3 kHz rośnie tylko o około 1,5–2 dB;
+  gdy 1k i 2.5k są na +6, w okolicach 1,5 kHz o około 1,3 dB. Do podbicia albo cięcia w takiej
+  luce służy dodatkowe pasmo.
+- Każdy preset Custom jest liczony ze stałym wzmocnieniem wstępnym −7,5 dB, a współczynniki są
+  zapisane dla czterech częstotliwości próbkowania (44,1, 48, 88,2 i 96 kHz).
 
 ## Wymagania
 
@@ -92,24 +119,72 @@ python3 -m a1000eq restore AA:BB:CC:DD:EE:FF --slot 1         # przywróć orygi
 
 Opcje `make-preset`:
 
-- `--base-slot N` albo `--sliders "2 0 1 2 -3 2 0 -7"` (jedno z nich jest wymagane): suwaki z oryginalnego Custom N albo wszystkie 8 suwaków podane ręcznie, w kolejności 110, 250, 500, 1k, 2.5k, 4k, 8k, 12k;
+- `--base-slot N` albo `--sliders "2 0 1 2 -3 2 0 -7"` (jedno z nich jest wymagane, albo `--band`, patrz niżej): suwaki z oryginalnego Custom N albo wszystkie 8 suwaków podane ręcznie, w kolejności 110, 250, 500, 1k, 2.5k, 4k, 8k, 12k;
 - `--set 12k=-6`: zmiana jednego suwaka (można powtarzać);
 - `--extra CZĘSTOTLIWOŚĆ:WZMOCNIENIE:Q`: jedno dodatkowe pasmo typu peaking (20–20000 Hz, −12…+6 dB, Q 0.3–10).
 
-Suwaki przyjmują całe dB od −10 do +10, tak jak w aplikacji. Jeśli wszystkie podbicia razem
-podnoszą charakterystykę o więcej niż około 12 dB, `make-preset` odmawia. Aplikacja ścisza wtedy
-całość w sposób, którego to narzędzie nie odtwarza.
+Suwaki przyjmują całe dB od −10 do +10, tak jak w aplikacji. Wartości w poleceniach, także Q,
+podajesz z kropką (3.5).
+
+### Pełny tryb parametryczny: do 10 własnych pasm
+
+Słuchawki nic nie wiedzą o suwakach, odtwarzają po prostu listę filtrów. Z opcją `--band`
+zamiast `--base-slot` albo `--sliders` preset składa się wyłącznie z Twoich pasm, maksymalnie
+10, a aplikacja pokazuje wszystkie suwaki na 0:
+
+```sh
+python3 -m a1000eq make-preset AA:BB:CC:DD:EE:FF moj-peq \
+    --band low_shelf:80:4:0.7 --band peaking:2800:-2:2 --band peaking:6250:-3:3 \
+    --band high_shelf:10000:-2:0.8
+python3 -m a1000eq live AA:BB:CC:DD:EE:FF --preset moj-peq      # najpierw posłuchaj
+python3 -m a1000eq write AA:BB:CC:DD:EE:FF --slot 2 --preset moj-peq --select
+```
+
+`--band TYP:CZĘSTOTLIWOŚĆ:WZMOCNIENIE:Q` można podać do 10 razy. TYP to `peaking`, `low_shelf`
+albo `high_shelf`; częstotliwość 20–20000 Hz, wzmocnienie −12…+10 dB, Q 0.3–10. Nie łączy się
+z `--set` ani `--extra`. Niewykorzystane pasma narzędzie wypełnia pasmami 0 dB, które nie
+zmieniają dźwięku. Przy półkach Q około 0,7 daje łagodne zbocze, a wyższe Q dodaje garb przy
+częstotliwości granicznej. 10 pasm to najwięcej, ile sprawdzono na sprzęcie; nie wiadomo, czy firmware
+przyjmie więcej. Wszystkie trzy typy filtrów zgadzają się co do bajtu z biblioteką aplikacji.
+
+**Limit 12 dB.** Biblioteka PEQ aplikacji sprawdza szczyt łącznej krzywej EQ. Jeśli przekracza
++12 dB, przenosi część wzmocnienia z pierwszego filtra na koniec łańcucha, najpewniej po to, żeby
+sygnał nie przesterował się między filtrami. Brzmienie się nie zmienia. Same suwaki aplikacji
+dochodzą najwyżej do około +11,6 dB (wszystkie na +10), więc sama aplikacja nigdy tego progu nie
+przekracza. Z dodatkowym albo własnym pasmem to możliwe: wystarczy suwak na +6 i dodatkowe
++6 dB na tej samej częstotliwości. To narzędzie nie potrafi odtworzyć co do bajtu tego, co
+biblioteka zapisuje powyżej tej granicy, dlatego `make-preset` odrzuca presety ze szczytem
+powyżej 11,9 dB. Chodzi o zgodność z aplikacją, nie o brzmienie. Jeśli dostaniesz taką odmowę,
+zmniejsz podbicia, które sumują się w szczycie: własne pasma albo wzmocnienie dodatkowego pasma
+i najbliższy mu suwak.
 
 Współczynniki liczy generator wbudowany w narzędzie (`a1000eq/peq.py`, czysty Python). Powstał
 przez porównywanie danych wejściowych i wyników biblioteki PEQ z aplikacji Technics i odtwarza
-jej wyniki co do bajtu (poniżej opisanego wyżej limitu 12 dB). Zanim `make-preset` zaufa generatorowi, generuje od nowa współczynniki każdego
-oryginalnego slotu z Twojej kopii. Jeśli choć jeden nie zgadza się **co do bajtu** z tym, co
-zapisały słuchawki, niczego nie tworzy.
+jej wyniki co do bajtu (poniżej limitu 12 dB). Zanim `make-preset` zaufa generatorowi, generuje
+od nowa współczynniki każdego oryginalnego slotu z Twojej kopii. Jeśli choć jeden nie zgadza
+się **co do bajtu** z tym, co zapisały słuchawki, niczego nie tworzy.
+
+## Wskazówki
+
+- **Posłuchaj przed zapisem.** `live` włącza preset tymczasowo, do przełączenia presetu albo
+  wyłączenia słuchawek, i niczego nie zapisuje.
+- **Porównuj dwie wersje.** Wgraj je do Custom 1 i Custom 2 i przełączaj przez `select` albo w
+  aplikacji. Małe różnice, na przykład 1 dB przy 12 kHz, łatwiej ocenić, przełączając wersje
+  jedna po drugiej.
+- **Dodatkowe pasmo wykorzystaj tam, gdzie suwaki nie sięgają:** do wąskiego cięcia między dwoma
+  suwakami albo cięcia węższego niż suwak. Im wyższe Q, tym węższe pasmo: Q 3 to około pół
+  oktawy, Q 1 około 1,4 oktawy. Cięcia są bezpieczniejsze niż podbicia.
+- **Przykład jednego słuchacza:** suwaki 110 +2, 250 0, 500 +1, 1k +2, 2.5k −3, 4k +2, 8k 0,
+  12k −6 oraz 6250 Hz −3 dB Q 3, żeby złagodzić ostry hi-hat. Gusta są różne, więc traktuj to
+  jako punkt wyjścia:
+  `python3 -m a1000eq make-preset AA:BB:CC:DD:EE:FF przyklad --sliders "2 0 1 2 -3 2 0 -6" --extra 6250:-3:3`
+- Przed każdą sesją na Macu wyłącz Bluetooth w telefonie. Po skończeniu połącz telefon ponownie,
+  a aplikacja pokaże presety jak wcześniej.
 
 ## Warto wiedzieć
 
 - **W aplikacji tylko przełączaj presety.** Ruszenie suwaka sprawia, że aplikacja zapisuje slot od
-  nowa ze swoich 9 pasm, a dodatkowe pasmo znika. Gdy aplikacja zapyta, czy zapisać zmiany,
+  nowa ze swoich 9 pasm, a dodatkowe pasmo (albo wszystkie własne pasma) znika. Gdy aplikacja zapyta, czy zapisać zmiany,
   odpowiedz, że nie. `check` pokaże, czy w slocie jest nadal to, co zapisało narzędzie.
 - `write` nadpisuje tylko slot, w którym jest oryginał albo to, co narzędzie zapisało ostatnio.
   Jeśli slot zmieniła aplikacja, najpierw uruchom `restore`.
