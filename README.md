@@ -26,8 +26,8 @@ What it does:
 ## Status
 
 Verified on one EAH-A1000 with firmware **JPC1ZB 1.020**, on macOS (Intel Mac), against a
-Pixel running Technics Audio Connect. Write commands refuse other firmware unless you pass
-`--unverified-firmware`. That flag never loosens the allowlist: only the EQ slot keys, with
+Pixel running Technics Audio Connect. Commands that change anything (`write`, `restore`,
+`select`, `live`) refuse other firmware unless you pass `--unverified-firmware`. That flag never loosens the allowlist: only the EQ slot keys, with
 their exact sizes, can be written. If you try another firmware or model, please open an issue
 with the `probe` output.
 
@@ -64,8 +64,8 @@ swiftc -O -framework IOBluetooth -framework Foundation bridge/rfcomm_bridge.swif
    device can hold the channel, so otherwise you get `connect failed: 0xe00002bc`.
 3. Find the address:
    `system_profiler SPBluetoothDataType | grep -A3 "EAH-A1000"`
-4. Run the commands below from **Terminal.app or iTerm**. macOS asks that app for Bluetooth
-   access on the first run; allow it. If it was refused, the helper exits with code 134. Fix
+4. Run the commands below from **Terminal.app or iTerm**. On the first run macOS asks whether
+   that app may use Bluetooth; allow it. If it was refused, the helper exits with code 134. Fix
    it in System Settings → Privacy & Security → Bluetooth.
 
 For `make-preset`:
@@ -96,13 +96,13 @@ python3 -m a1000eq write AA:BB:CC:DD:EE:FF --slot 1 --preset my-cut --select
 python3 -m a1000eq presets AA:BB:CC:DD:EE:FF            # list the presets made for this headset
 python3 -m a1000eq check AA:BB:CC:DD:EE:FF --slot 1      # what a slot holds now (read-only)
 python3 -m a1000eq select AA:BB:CC:DD:EE:FF --slot 2     # switch preset
-python3 -m a1000eq live AA:BB:CC:DD:EE:FF --preset my-cut  # try a preset until power-off
+python3 -m a1000eq live AA:BB:CC:DD:EE:FF --preset my-cut  # try a preset until you switch presets or power off
 python3 -m a1000eq restore AA:BB:CC:DD:EE:FF --slot 1    # put the original slot back
 ```
 
 `make-preset` options:
 
-- `--sliders "2 0 1 2 -3 2 0 -7"`: give all 8 sliders yourself, in the order 110, 250, 500, 1k, 2.5k, 4k, 8k, 12k;
+- `--base-slot N` or `--sliders "2 0 1 2 -3 2 0 -7"` (one of the two is required): start from the original sliders of Custom N, or give all 8 sliders yourself, in the order 110, 250, 500, 1k, 2.5k, 4k, 8k, 12k;
 - `--set 12k=-6`: change one slider (repeatable);
 - `--extra FREQ:GAIN:Q`: one extra peaking band (frequency 20–20000 Hz, gain −12…+6 dB, Q 0.3–10).
 
@@ -110,10 +110,12 @@ Slider values are whole dB from −10 to +10, like the app's. Advanced options:
 `--gen-python` (the Python that has unicorn, pyelftools and capstone; default: the one running
 the tool), `--lib` (a different copy of the PEQ library) and `--allow-other-lib` (accept a
 library with another checksum; the byte-for-byte self-test still applies).
+Run `make-preset` with `.venv/bin/python` as above, or with the system `python3` plus
+`--gen-python .venv/bin/python`.
 
 Before it trusts the generator, `make-preset` regenerates every original slot from your
 backup. Unless all of them match what the headphones stored **byte for byte**, it refuses to
-create anything. The generator expects a known build of the PEQ library: the one in
+create anything. The tool only accepts a known build of the PEQ library: the one in
 technics-rev, checked by its SHA-256.
 
 ## Things to know
@@ -144,7 +146,6 @@ allowlist, backups, the firmware gate, write/restore/select and the generator se
   engineering this tool stands on. That project worked out the RACE commands, the EQ slot keys
   and formats, the band layout of the app, and the PEQ generator that `make-preset` runs. This
   repository holds an independent implementation and contains no code from it.
-- Written with the help of Claude (Anthropic).
 
 ## License
 

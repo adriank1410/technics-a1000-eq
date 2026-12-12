@@ -17,7 +17,7 @@ Co potrafi:
 - w każdej chwili przywrócić oryginalny slot;
 - przełączyć aktywny preset Custom.
 
-**Do Custom 3 narzędzie nigdy nic nie zapisuje.** Zostaje jako nietknięty punkt wyjścia.
+**Do Custom 3 narzędzie nigdy nic nie zapisuje.** Zostaw go jako nietknięty preset zapasowy.
 
 > **Nieoficjalne, bez gwarancji.** Narzędzie nie jest powiązane z Panasonic ani Technics. Zapisuje
 > dane w pamięci ustawień słuchawek. Odrzuca wszystko spoza krótkiej listy dozwolonych operacji
@@ -26,9 +26,9 @@ Co potrafi:
 ## Stan
 
 Sprawdzone na jednym egzemplarzu EAH-A1000 z firmware **JPC1ZB 1.020**, na macOS (Mac z
-procesorem Intel), z Pixelem z aplikacją Technics Audio Connect. Polecenia zapisujące odmawiają
-pracy przy innym firmware, chyba że dodasz `--unverified-firmware`. Ta flaga niczego nie
-poluzowuje: zapisać można wyłącznie klucze slotów EQ, i to tylko w dokładnie znanych rozmiarach.
+procesorem Intel), z Pixelem z aplikacją Technics Audio Connect. Polecenia, które coś zmieniają
+(`write`, `restore`, `select`, `live`), odmawiają pracy przy innym firmware, chyba że dodasz
+`--unverified-firmware`. Ta flaga nie rozszerza listy dozwolonych operacji: zapisać można wyłącznie klucze slotów EQ, i to tylko w dokładnie znanych rozmiarach.
 Jeśli spróbujesz z innym firmware albo modelem, załóż zgłoszenie (issue) z wynikiem `probe`.
 
 ## Jak to działa
@@ -37,7 +37,7 @@ Narzędzie otwiera kanał szeregowy słuchawek (RFCOMM) przez mały pomocniczy p
 (`bridge/`). Rozmawia z nimi protokołem Airoha RACE, tym samym co aplikacja. Każdy slot Custom
 to w pamięci ustawień dwa rekordy:
 
-- **współczynniki:** to, co faktycznie gra procesor; z aplikacji jest ich 9 pasm, z tym narzędziem 10;
+- **współczynniki:** to, co faktycznie odtwarza procesor dźwięku: aplikacja zapisuje 9 pasm, to narzędzie 10;
 - **rekord UI:** to, co wyświetla aplikacja; zawsze 9 pasm z aplikacji.
 
 Narzędzie zapisuje 10-pasmowe współczynniki razem z 9-pasmowym rekordem UI w formacie
@@ -48,7 +48,7 @@ aplikacji, dzięki czemu aplikacja działa dalej. Dodatkowego pasma po prostu w 
 - macOS z Xcode Command Line Tools (`xcode-select --install`), potrzebnymi do `swiftc`
 - Python 3.9 lub nowszy (wystarczy systemowy `python3`)
 - Tylko do `make-preset`:
-  - klon [feiudfyg/technics-rev](https://github.com/feiudfyg/technics-rev), w którym jest generator PEQ i biblioteka PEQ, którą on uruchamia;
+  - klon [feiudfyg/technics-rev](https://github.com/feiudfyg/technics-rev), w którym są generator PEQ i używana przez niego biblioteka PEQ;
   - Python 3.12 z `unicorn==2.1.4`, `pyelftools` i `capstone`.
 
 ## Instalacja
@@ -61,12 +61,13 @@ swiftc -O -framework IOBluetooth -framework Foundation bridge/rfcomm_bridge.swif
 
 1. Sparuj słuchawki z Makiem (Ustawienia systemowe → Bluetooth) i połącz je.
 2. Na telefonie **wyłącz Bluetooth**. Samo zamknięcie aplikacji nie zawsze wystarcza. Kanał może
-   trzymać tylko jedno urządzenie, a inaczej dostaniesz `connect failed: 0xe00002bc`.
+   zająć tylko jedno urządzenie, więc przy włączonym Bluetooth w telefonie zobaczysz błąd
+   `connect failed: 0xe00002bc`.
 3. Odczytaj adres słuchawek:
    `system_profiler SPBluetoothDataType | grep -A3 "EAH-A1000"`
-4. Polecenia uruchamiaj w **Terminalu albo iTermie**. Przy pierwszym uruchomieniu macOS zapyta
-   ten program o dostęp do Bluetooth. Zezwól. Jeśli dostęp został odrzucony, program pomocniczy
-   kończy się kodem 134. Włączysz go w Ustawieniach systemowych → Prywatność i ochrona → Bluetooth.
+4. Polecenia uruchamiaj w **Terminalu albo iTermie**. Przy pierwszym uruchomieniu macOS zapyta,
+   czy zezwolić temu programowi na dostęp do Bluetooth. Zezwól. Jeśli odmówisz, program pomocniczy
+   zakończy działanie z kodem 134. Dostęp włączysz w Ustawieniach systemowych → Prywatność i ochrona → Bluetooth.
 
 Do `make-preset`:
 
@@ -96,24 +97,26 @@ python3 -m a1000eq write AA:BB:CC:DD:EE:FF --slot 1 --preset moje-ciecie --selec
 python3 -m a1000eq presets AA:BB:CC:DD:EE:FF                 # presety przygotowane dla tych słuchawek
 python3 -m a1000eq check AA:BB:CC:DD:EE:FF --slot 1           # co jest teraz w slocie (tylko odczyt)
 python3 -m a1000eq select AA:BB:CC:DD:EE:FF --slot 2          # przełącz preset
-python3 -m a1000eq live AA:BB:CC:DD:EE:FF --preset moje-ciecie  # wypróbuj preset do wyłączenia słuchawek
+python3 -m a1000eq live AA:BB:CC:DD:EE:FF --preset moje-ciecie  # wypróbuj preset; działa do przełączenia presetu albo wyłączenia słuchawek
 python3 -m a1000eq restore AA:BB:CC:DD:EE:FF --slot 1         # przywróć oryginalny slot
 ```
 
 Opcje `make-preset`:
 
-- `--sliders "2 0 1 2 -3 2 0 -7"`: wszystkie 8 suwaków naraz, w kolejności 110, 250, 500, 1k, 2.5k, 4k, 8k, 12k;
+- `--base-slot N` albo `--sliders "2 0 1 2 -3 2 0 -7"` (jedno z nich jest wymagane): suwaki z oryginalnego Custom N albo wszystkie 8 suwaków podane ręcznie, w kolejności 110, 250, 500, 1k, 2.5k, 4k, 8k, 12k;
 - `--set 12k=-6`: zmiana jednego suwaka (można powtarzać);
-- `--extra CZĘSTOTLIWOŚĆ:WZMOCNIENIE:Q`: jedno dodatkowe pasmo typu peaking (20–20000 Hz, −12…+6 dB, Q 0,3–10).
+- `--extra CZĘSTOTLIWOŚĆ:WZMOCNIENIE:Q`: jedno dodatkowe pasmo typu peaking (20–20000 Hz, −12…+6 dB, Q 0.3–10).
 
 Suwaki przyjmują całe dB od −10 do +10, tak jak w aplikacji. Opcje zaawansowane:
 `--gen-python` (Python z unicorn, pyelftools i capstone; domyślnie ten, który uruchamia
 narzędzie), `--lib` (inna kopia biblioteki PEQ) i `--allow-other-lib` (zgoda na bibliotekę
-o innej sumie kontrolnej; samotest co do bajtu nadal obowiązuje).
+o innej sumie kontrolnej; samotest co do bajtu nadal obowiązuje). `make-preset` uruchamiaj
+przez `.venv/bin/python`, jak wyżej, albo systemowym `python3` z opcją `--gen-python .venv/bin/python`.
 
-Zanim `make-preset` zaufa generatorowi, odtwarza każdy oryginalny slot z Twojej kopii. Jeśli choć
-jeden nie zgadza się **co do bajtu** z tym, co zapisały słuchawki, niczego nie tworzy. Generator
-wymaga znanej wersji biblioteki PEQ, tej z technics-rev, sprawdzanej po skrócie SHA-256.
+Zanim `make-preset` zaufa generatorowi, generuje od nowa współczynniki każdego oryginalnego slotu
+z Twojej kopii. Jeśli choć
+jeden nie zgadza się **co do bajtu** z tym, co zapisały słuchawki, niczego nie tworzy. Narzędzie
+przyjmuje tylko znaną wersję biblioteki PEQ, tę z technics-rev, i sprawdza ją po skrócie SHA-256.
 
 ## Warto wiedzieć
 
@@ -142,9 +145,8 @@ presetów i samotest generatora.
 
 - **[feiudfyg/technics-rev](https://github.com/feiudfyg/technics-rev)**: inżynieria wsteczna, na
   której opiera się to narzędzie. Autor tego projektu rozpracował polecenia RACE, klucze i formaty
-  slotów EQ, układ pasm w aplikacji oraz generator PEQ, który uruchamia `make-preset`. To
+  slotów EQ, układ pasm w aplikacji oraz przygotował generator PEQ uruchamiany przez `make-preset`. To
   repozytorium zawiera niezależną implementację i nie zawiera kodu z tamtego projektu.
-- Napisane z pomocą Claude (Anthropic).
 
 ## Licencja
 
