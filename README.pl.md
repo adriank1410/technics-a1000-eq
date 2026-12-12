@@ -46,10 +46,7 @@ aplikacji, dzięki czemu aplikacja działa dalej. Dodatkowego pasma po prostu w 
 ## Wymagania
 
 - macOS z Xcode Command Line Tools (`xcode-select --install`), potrzebnymi do `swiftc`
-- Python 3.9 lub nowszy (wystarczy systemowy `python3`)
-- Tylko do `make-preset`:
-  - klon [feiudfyg/technics-rev](https://github.com/feiudfyg/technics-rev), w którym są generator PEQ i używana przez niego biblioteka PEQ;
-  - Python 3.12 z `unicorn==2.1.4`, `pyelftools` i `capstone`.
+- Python 3.9 lub nowszy (wystarczy systemowy `python3`); nic więcej nie trzeba instalować
 
 ## Instalacja
 
@@ -69,14 +66,6 @@ swiftc -O -framework IOBluetooth -framework Foundation bridge/rfcomm_bridge.swif
    czy zezwolić temu programowi na dostęp do Bluetooth. Zezwól. Jeśli odmówisz, program pomocniczy
    zakończy działanie z kodem 134. Dostęp włączysz w Ustawieniach systemowych → Prywatność i ochrona → Bluetooth.
 
-Do `make-preset`:
-
-```sh
-git clone https://github.com/feiudfyg/technics-rev.git ../technics-rev
-python3.12 -m venv .venv
-.venv/bin/pip install 'unicorn==2.1.4' pyelftools capstone
-```
-
 ## Użycie
 
 W przykładach jest adres `AA:BB:CC:DD:EE:FF`. Wpisz w to miejsce adres swoich słuchawek.
@@ -87,8 +76,8 @@ python3 -m a1000eq probe AA:BB:CC:DD:EE:FF
 
 # 2. Przygotuj preset: suwaki z oryginalnego Custom 3 (z pierwszej kopii), 8k na 0
 #    i dodatkowe cięcie przy 6250 Hz, -3 dB, Q 3.
-.venv/bin/python -m a1000eq make-preset AA:BB:CC:DD:EE:FF moje-ciecie \
-    --base-slot 3 --set 8k=0 --extra 6250:-3:3 --technics-rev ../technics-rev
+python3 -m a1000eq make-preset AA:BB:CC:DD:EE:FF moje-ciecie \
+    --base-slot 3 --set 8k=0 --extra 6250:-3:3
 
 # 3. Zapisz go w Custom 1 i od razu włącz Custom 1.
 python3 -m a1000eq write AA:BB:CC:DD:EE:FF --slot 1 --preset moje-ciecie --select
@@ -107,16 +96,15 @@ Opcje `make-preset`:
 - `--set 12k=-6`: zmiana jednego suwaka (można powtarzać);
 - `--extra CZĘSTOTLIWOŚĆ:WZMOCNIENIE:Q`: jedno dodatkowe pasmo typu peaking (20–20000 Hz, −12…+6 dB, Q 0.3–10).
 
-Suwaki przyjmują całe dB od −10 do +10, tak jak w aplikacji. Opcje zaawansowane:
-`--gen-python` (Python z unicorn, pyelftools i capstone; domyślnie ten, który uruchamia
-narzędzie), `--lib` (inna kopia biblioteki PEQ) i `--allow-other-lib` (zgoda na bibliotekę
-o innej sumie kontrolnej; samotest co do bajtu nadal obowiązuje). `make-preset` uruchamiaj
-przez `.venv/bin/python`, jak wyżej, albo systemowym `python3` z opcją `--gen-python .venv/bin/python`.
+Suwaki przyjmują całe dB od −10 do +10, tak jak w aplikacji. Jeśli wszystkie podbicia razem
+podnoszą charakterystykę o więcej niż około 12 dB, `make-preset` odmawia. Aplikacja ścisza wtedy
+całość w sposób, którego to narzędzie nie odtwarza.
 
-Zanim `make-preset` zaufa generatorowi, generuje od nowa współczynniki każdego oryginalnego slotu
-z Twojej kopii. Jeśli choć
-jeden nie zgadza się **co do bajtu** z tym, co zapisały słuchawki, niczego nie tworzy. Narzędzie
-przyjmuje tylko znaną wersję biblioteki PEQ, tę z technics-rev, i sprawdza ją po skrócie SHA-256.
+Współczynniki liczy generator wbudowany w narzędzie (`a1000eq/peq.py`, czysty Python). Powstał
+przez porównywanie danych wejściowych i wyników biblioteki PEQ z aplikacji Technics i odtwarza
+jej wyniki co do bajtu (poniżej opisanego wyżej limitu 12 dB). Zanim `make-preset` zaufa generatorowi, generuje od nowa współczynniki każdego
+oryginalnego slotu z Twojej kopii. Jeśli choć jeden nie zgadza się **co do bajtu** z tym, co
+zapisały słuchawki, niczego nie tworzy.
 
 ## Warto wiedzieć
 
@@ -139,16 +127,16 @@ python3 -m unittest discover -s tests
 
 Testy działają bez słuchawek, na symulowanym urządzeniu (`tests/fake_bridge.py`). Sprawdzają
 listę dozwolonych operacji, kopie zapasowe, blokadę firmware, zapis, przywracanie, przełączanie
-presetów i samotest generatora.
+presetów, samotest generatora oraz zgodność generatora z wynikami wzorcowymi z biblioteki aplikacji.
 
 ## Podziękowania
 
 - **[feiudfyg/technics-rev](https://github.com/feiudfyg/technics-rev)**: inżynieria wsteczna, na
   której opiera się to narzędzie. Autor tego projektu rozpracował polecenia RACE, klucze i formaty
-  slotów EQ, układ pasm w aplikacji oraz przygotował generator PEQ uruchamiany przez `make-preset`. To
-  repozytorium zawiera niezależną implementację i nie zawiera kodu z tamtego projektu.
+  slotów EQ oraz układ pasm w aplikacji. Jego generator PEQ posłużył jako wzorzec, z którym
+  porównano wbudowany generator. To repozytorium jest niezależną implementacją i nie zawiera kodu
+  z tamtego projektu.
 
 ## Licencja
 
-Kod w tym repozytorium jest na licencji MIT, zobacz [LICENSE](LICENSE). Nie obejmuje ona
-technics-rev ani biblioteki PEQ, które mają własne warunki.
+MIT, zobacz [LICENSE](LICENSE).

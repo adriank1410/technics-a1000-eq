@@ -1,20 +1,21 @@
 """Offline tests: run with `python3 -m unittest discover -s tests` from the repository root."""
+import base64
 import contextlib
+import hashlib
 import io
 import json
 import os
 import re
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(__file__))
 from helpers import APP_ORDER, HERE, MAC, SLIDERS, Env, app_slot  # noqa: E402
 
-from a1000eq import cli, store  # noqa: E402
+from a1000eq import cli, peq, store  # noqa: E402
 from a1000eq import protocol as p  # noqa: E402
-from a1000eq.generate import GenError, Generator  # noqa: E402
+from a1000eq.generate import GenError, generate  # noqa: E402
 from a1000eq.transport import Blocked, Policy  # noqa: E402
 
 ROOT = Path(HERE).parent
@@ -172,10 +173,8 @@ class CliTest(unittest.TestCase):
 
     def test_bad_numbers_give_a_message(self):
         for args in (["--set", "8k"], ["--sliders", "1 2 x"], ["--set", "8k=nan"]):
-            code, _ = run("make-preset", MAC, "x", *(["--base-slot", "3"] if args[0] == "--set" else []), *args,
-                          "--technics-rev", "/nonexistent")
+            code, _ = run("make-preset", MAC, "x", *(["--base-slot", "3"] if args[0] == "--set" else []), *args)
             self.assertTrue(isinstance(code, str) and code.startswith("error:"), (args, code))
-            self.assertNotIn("not found", code, args)          # rejected before the generator is looked up
 
     def test_write_check_restore_select(self):
         run("probe", MAC)
@@ -245,48 +244,73 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.env.read()["log"], [])
 
 
+# sha256 of the records the Technics app's own PEQ library produced for these settings
+# (slider values, extra band FREQ/GAIN/Q); the built-in generator must match them exactly.
+GOLDEN = {
+    "slider_set_1": ([2, 0, 1, 2, -5, -1, -6, -8], None,
+                     "3e7778e16f593627b9bb589495949141b227e7294afcccf72d172d51578c813b"),
+    "slider_set_2": ([2, 0, 1, 2, -4, 2, -2, -7], None,
+                     "0b861e60cbe34efcc045be25e33f3d4ac832f32f08ef7a1773712c1e97aa81a7"),
+    "slider_set_3_extra": ([2, 0, 1, 2, -3, 2, 0, -6], (6250.0, -3.0, 3.0),
+                           "2de3bc75ffbdeec79467f84213e4168e1ffa6d56d0b9b933b8741653f6e49963"),
+    "all_minus_10": ([-10] * 8, (20.0, -12.0, 10.0),
+                     "8b86eaf783acd95118deb99a22f3610ae6093b920e16e72705228b94208b9e61"),
+    "random_1": ([8, 0, -4, 8, -10, -4, -1, -3], (9956.1, -0.1, 2.27),
+                 "aad6a1fb53434d98648ccfd9f35b0ba25beb4236dbe7752a13602c2dbd654157"),
+    "random_2": ([-10, 8, 3, 1, 6, 4, 0, 1], (15531.1, 4.3, 7.82),
+                 "85bbe55b0afc8597ba1415f8a8673a6fc23804445f92165a4f927d56c28bf10f"),
+    "max_sliders_11_6_db": ([-10, 10, 10, 10, 10, 10, 10, 10], None,
+                            "13bad4055e1b7bbc15280b0a0c1403ffbf6edf368c941f8e5026d06b6357942d"),
+    "near_limit_11_8_db": ([-10, 10, 10, 10, 10, 10, 10, 8], (3000.0, 0.3, 1.0),
+                           "bc721874d56fdff61880201fb9e2a2c637bf08e40d74963a73b48977fd4c48b3"),
+}
+
+
+class PeqTest(unittest.TestCase):
+    def test_matches_the_app_library(self):
+        for name, (sliders, extra, digest) in GOLDEN.items():
+            bands = p.slider_bands(sliders) + ([(p.PEAKING,) + extra] if extra else [])
+            self.assertEqual(hashlib.sha256(peq.coefficients(bands)).hexdigest(), digest, name)
+        # one band, master 0 dB instead of the app's -7.5 dB
+        self.assertEqual(hashlib.sha256(peq.coefficients([(p.PEAKING, 1000, 6, 3.0)], 0)).hexdigest(),
+                         "85d19c730eb2f80cb01fbf9088dbd3d54313b1043f04f864b75dbdfdd9c3d97e")
+
+    def test_peak_limit(self):
+        self.assertLess(peq.peak([(p.PEAKING, 1000.0, 11.8, 3.0)]), peq.MAX_PEAK_DB)
+        self.assertGreater(peq.peak([(p.PEAKING, 1000.0, 12.0, 3.0)]), peq.MAX_PEAK_DB)
+        with self.assertRaises(GenError):
+            generate([(p.PEAKING, 1000.0, 12.0, 3.0)])
+
+
 class GeneratorTest(unittest.TestCase):
     def setUp(self):
         self.env = Env()
-        run("probe", MAC)
-        self.rev = tempfile.TemporaryDirectory()
-        root = Path(self.rev.name)
-        (root / "tools").mkdir()
-        (root / "tools" / "peq_gen.py").write_text(
-            f"import runpy\nrunpy.run_path({str(Path(HERE) / 'fake_peq_gen.py')!r}, run_name='__main__')\n")
-        lib = root / "android/app/src/main/jniLibs/arm64-v8a/libnative-peq.so"
-        lib.parent.mkdir(parents=True)
-        lib.write_bytes(b"not the real library")
-        self.root = str(root)
 
     def tearDown(self):
-        os.environ.pop("FAKE_GEN_SKEW", None)
-        self.rev.cleanup()
         self.env.close()
 
-    def test_unknown_library_refused(self):
-        with self.assertRaises(GenError):
-            Generator(self.root, sys.executable)
-
     def test_make_preset_self_test_and_limits(self):
-        args = ["make-preset", MAC, "mine", "--base-slot", "3", "--set", "8k=0", "--extra", "6250:-3:3",
-                "--technics-rev", self.root, "--allow-other-lib"]
-        code, out = run(*args)
+        run("probe", MAC)
+        code, out = run("make-preset", MAC, "mine", "--base-slot", "3", "--set", "8k=0", "--extra", "6250:-3:3")
         self.assertIsNone(code, out)
         e = store.presets(MAC)["mine"]
         self.assertEqual(e["sliders"][6], 0)
         self.assertEqual(p.band_count(store.unb64(e["coef"])), 10)
         self.assertEqual(e["self_test_slots"], [1, 2, 3])
         for bad in (["--extra", "6250:-30:3"], ["--extra", "5:-3:3"], ["--extra", "6250:-3:3", "--extra", "500:1:1"],
-                    ["--set", "12k=40"]):
-            code, _ = run("make-preset", MAC, "bad", "--base-slot", "3", *bad,
-                          "--technics-rev", self.root, "--allow-other-lib")
+                    ["--set", "12k=40"], ["--set", "8k=10", "--set", "12k=10", "--extra", "10000:6:1"]):
+            code, _ = run("make-preset", MAC, "bad", "--base-slot", "3", *bad)
             self.assertIsNotNone(code, bad)
         self.assertNotIn("bad", store.presets(MAC))
 
     def test_self_test_mismatch_refuses(self):
-        os.environ["FAKE_GEN_SKEW"] = "1"
-        code, _ = run("make-preset", MAC, "x", "--base-slot", "3", "--technics-rev", self.root, "--allow-other-lib")
+        st = self.env.read()
+        coef = bytearray(base64.b64decode(st["slots"]["3"]["coef"]))
+        coef[20] ^= 1                                   # a headset whose EQ does not match the generator
+        st["slots"]["3"]["coef"] = base64.b64encode(bytes(coef)).decode()
+        self.env.write(st)
+        run("probe", MAC)
+        code, _ = run("make-preset", MAC, "x", "--base-slot", "2")
         self.assertIn("self-test failed", code)
         self.assertNotIn("x", store.presets(MAC))
 

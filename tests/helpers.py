@@ -1,45 +1,23 @@
 """Shared fixtures: synthetic slot data (no real headset data in the repository)."""
 import base64
-import hashlib
 import json
 import os
-import struct
 import sys
 import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from a1000eq import peq  # noqa: E402
 from a1000eq import protocol as p  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAC = "AA:BB:CC:DD:EE:FF"
-GEN_ORDER = [1, 2, 5, 6]          # order the generator writes rate blocks in
-APP_ORDER = [1, 6, 2, 5]          # order the headset stores them in
-
-
-def fake_coef(bands_arg: list, order=GEN_ORDER) -> bytes:
-    """Deterministic stand-in for generator output; bands_arg as passed to peq_gen.py."""
-    norm = [[b[0]] + [float(x) for x in b[1:]] for b in bands_arg]
-    seed = hashlib.sha256(json.dumps(norm).encode()).digest()
-    n = 10 * len(bands_arg) + 3
-    out = struct.pack("<HH", 4, 0)
-    for rid in order:
-        vals = [(seed[(i + rid) % 32] - 128) * 100 for i in range(n)]
-        out += struct.pack("<HH", rid, n) + struct.pack(f"<{n}h", *vals)
-    return out
-
-
-def generator_arg(bands) -> list:
-    """What generate.Generator.run passes for bands in app order."""
-    names = {p.PEAKING: "peaking", p.LOW_SHELF: "low_shelf"}
-    ordered = sorted(bands, key=lambda b: -b[2])
-    return [[names[t], f, g, q] for t, f, g, q in ordered]
+APP_ORDER = [1, 6, 2, 5]          # order the headset stores rate blocks in
 
 
 def app_slot(sliders):
     """A 9-band slot as the app would store it (764/167 bytes)."""
     bands = p.slider_bands(sliders)
-    coef = p.reorder_rates(fake_coef(generator_arg(bands)), APP_ORDER)
-    return coef, p.build_ui(bands)
+    return p.reorder_rates(peq.coefficients(bands), APP_ORDER), p.build_ui(bands)
 
 
 SLIDERS = {1: [2, 0, 1, 2, -5, -1, -6, -8], 2: [2, 0, 1, 2, -4, 2, -2, -7], 3: [2, 0, 1, 2, -3, 2, -2, -7]}

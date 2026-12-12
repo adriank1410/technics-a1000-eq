@@ -8,7 +8,7 @@ import time
 from . import device as dev
 from . import protocol as p
 from . import store
-from .generate import GenError, Generator, check_sliders, make_preset, parse_extra
+from .generate import GenError, check_sliders, make_preset, parse_extra
 from .transport import BridgeError, Blocked, Link, Policy
 
 
@@ -180,9 +180,8 @@ def cmd_make_preset(a) -> None:
     except ValueError:
         fail("slider values must be numbers, e.g. --set 12k=-6")
     extras = [parse_extra(x) for x in a.extra or []]
-    check_sliders(sliders)                      # validate before the (slow) generator starts
-    gen = Generator(a.technics_rev, a.gen_python, a.lib, a.allow_other_lib)
-    entry = make_preset(gen, a.mac, a.name, sliders, extras, a.desc or a.name)
+    check_sliders(sliders)
+    entry = make_preset(a.mac, a.name, sliders, extras, a.desc or a.name)
     print(f"preset {a.name} saved (self-test matched Custom {entry['self_test_slots']} byte for byte)")
 
 
@@ -217,7 +216,7 @@ def main(argv=None) -> None:
     sp.add_argument("--slot", type=int, choices=[1, 2, 3], required=True)
     writes(sp)
     with_mac("presets", "list the presets made for this headset")
-    sp = with_mac("make-preset", "generate a preset (needs a technics-rev clone)")
+    sp = with_mac("make-preset", "generate a preset")
     sp.add_argument("name")
     src = sp.add_mutually_exclusive_group(required=True)
     src.add_argument("--base-slot", type=int, choices=[1, 2, 3], help="start from this slot's original sliders")
@@ -225,11 +224,6 @@ def main(argv=None) -> None:
     sp.add_argument("--set", action="append", metavar="LABEL=GAIN", help="change one slider, e.g. 12k=-6")
     sp.add_argument("--extra", action="append", metavar="FREQ:GAIN:Q", help="extra peaking band, e.g. 6250:-3:3")
     sp.add_argument("--desc")
-    sp.add_argument("--technics-rev", required=True, help="path to a clone of feiudfyg/technics-rev")
-    sp.add_argument("--gen-python", default=sys.executable,
-                    help="Python with unicorn 2.1.4, pyelftools and capstone (default: this one)")
-    sp.add_argument("--lib", help="libnative-peq.so (default: the one in the technics-rev clone)")
-    sp.add_argument("--allow-other-lib", action="store_true")
 
     a = ap.parse_args(argv)
     if hasattr(a, "mac"):

@@ -46,10 +46,7 @@ so the app keeps working. The extra band stays invisible there.
 ## Requirements
 
 - macOS with the Xcode Command Line Tools (`xcode-select --install`), for `swiftc`
-- Python 3.9 or newer (the system `python3` is fine)
-- For `make-preset` only:
-  - a clone of [feiudfyg/technics-rev](https://github.com/feiudfyg/technics-rev), which holds the PEQ generator and the PEQ library it runs;
-  - Python 3.12 with `unicorn==2.1.4`, `pyelftools` and `capstone`.
+- Python 3.9 or newer (the system `python3` is fine); nothing else to install
 
 ## Setup
 
@@ -68,14 +65,6 @@ swiftc -O -framework IOBluetooth -framework Foundation bridge/rfcomm_bridge.swif
    that app may use Bluetooth; allow it. If it was refused, the helper exits with code 134. Fix
    it in System Settings → Privacy & Security → Bluetooth.
 
-For `make-preset`:
-
-```sh
-git clone https://github.com/feiudfyg/technics-rev.git ../technics-rev
-python3.12 -m venv .venv
-.venv/bin/pip install 'unicorn==2.1.4' pyelftools capstone
-```
-
 ## Usage
 
 The examples use `AA:BB:CC:DD:EE:FF`; put your own address there.
@@ -86,8 +75,8 @@ python3 -m a1000eq probe AA:BB:CC:DD:EE:FF
 
 # 2. Make a preset: start from your original Custom 3 sliders (first backup), set 8k to 0,
 #    and add a peaking cut at 6250 Hz, -3 dB, Q 3.
-.venv/bin/python -m a1000eq make-preset AA:BB:CC:DD:EE:FF my-cut \
-    --base-slot 3 --set 8k=0 --extra 6250:-3:3 --technics-rev ../technics-rev
+python3 -m a1000eq make-preset AA:BB:CC:DD:EE:FF my-cut \
+    --base-slot 3 --set 8k=0 --extra 6250:-3:3
 
 # 3. Store it in Custom 1 and make Custom 1 active.
 python3 -m a1000eq write AA:BB:CC:DD:EE:FF --slot 1 --preset my-cut --select
@@ -106,17 +95,15 @@ python3 -m a1000eq restore AA:BB:CC:DD:EE:FF --slot 1    # put the original slot
 - `--set 12k=-6`: change one slider (repeatable);
 - `--extra FREQ:GAIN:Q`: one extra peaking band (frequency 20–20000 Hz, gain −12…+6 dB, Q 0.3–10).
 
-Slider values are whole dB from −10 to +10, like the app's. Advanced options:
-`--gen-python` (the Python that has unicorn, pyelftools and capstone; default: the one running
-the tool), `--lib` (a different copy of the PEQ library) and `--allow-other-lib` (accept a
-library with another checksum; the byte-for-byte self-test still applies).
-Run `make-preset` with `.venv/bin/python` as above, or with the system `python3` plus
-`--gen-python .venv/bin/python`.
+Slider values are whole dB from −10 to +10, like the app's. If all the boosts together lift the
+response by more than about 12 dB, `make-preset` refuses: the app then lowers the overall level
+in a way this tool does not reproduce.
 
-Before it trusts the generator, `make-preset` regenerates every original slot from your
-backup. Unless all of them match what the headphones stored **byte for byte**, it refuses to
-create anything. The tool only accepts a known build of the PEQ library: the one in
-technics-rev, checked by its SHA-256.
+The coefficients come from a generator built into the tool (`a1000eq/peq.py`, plain Python).
+It was written by comparing inputs and outputs of the Technics app's own PEQ library and
+reproduces its output byte for byte (below the 12 dB limit above). Before it trusts the generator, `make-preset` regenerates every
+original slot from your backup. Unless all of them match what the headphones stored **byte for
+byte**, it refuses to create anything.
 
 ## Things to know
 
@@ -138,16 +125,17 @@ python3 -m unittest discover -s tests
 ```
 
 The tests run offline against a simulated headset (`tests/fake_bridge.py`). They cover the
-allowlist, backups, the firmware gate, write/restore/select and the generator self-test.
+allowlist, backups, the firmware gate, write/restore/select, the generator self-test and the
+generator's output against reference results from the app's library.
 
 ## Credits
 
 - **[feiudfyg/technics-rev](https://github.com/feiudfyg/technics-rev)**: the reverse
   engineering this tool stands on. That project worked out the RACE commands, the EQ slot keys
-  and formats, the band layout of the app, and the PEQ generator that `make-preset` runs. This
-  repository holds an independent implementation and contains no code from it.
+  and formats, and the band layout of the app. Its PEQ generator served as the reference the
+  built-in generator was checked against. This repository is an independent implementation and
+  contains no code from that project.
 
 ## License
 
-MIT for the code in this repository, see [LICENSE](LICENSE). It does not cover technics-rev or
-the PEQ library, which have their own terms.
+MIT, see [LICENSE](LICENSE).
