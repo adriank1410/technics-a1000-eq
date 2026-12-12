@@ -1,0 +1,82 @@
+"""Headset operations on top of a Link."""
+from __future__ import annotations
+
+from . import protocol as p
+from .transport import Link
+
+# Firmware this tool was verified against (version string from RACE 7175).
+VERIFIED_FIRMWARE = {"JPC1ZB 1.020"}
+
+
+class DeviceError(RuntimeError):
+    pass
+
+
+def firmware(link: Link) -> str | None:
+    for f in link.request(p.VERSION, b"\x00", want_indication=True):
+        data = f.raw[7:]
+        if f.kind == p.INDICATION and len(data) >= 2:
+            return data[2:2 + data[1]].decode("ascii", "replace")
+    return None
+
+
+def battery(link: Link) -> int | None:
+    for f in link.request(p.BATTERY, b"\x00", want_indication=True):
+        data = f.raw[7:]
+        if f.kind == p.INDICATION and len(data) >= 2:
+            return data[1]
+    return None
+
+
+def active_group(link: Link) -> int:
+    frames = link.request(p.PEQ_ACTIVE, b"\x00\x00")
+    if not frames or frames[-1].status != 0 or len(frames[-1].raw) <= 9:
+        raise DeviceError("no valid reply to the active-preset query")
+    return frames[-1].raw[9]
+
+
+def select_group(link: Link, index: int) -> None:
+    frames = link.request(p.PEQ_SELECT, bytes([0, 0, index]), timeout=4.0, ack_only=True)
+    if not frames or frames[-1].status != 0:
+        raise DeviceError(f"preset select rejected: {frames[-1].raw.hex() if frames else 'no reply'}")
+
+
+def nv_read(link: Link, key: int) -> bytes:
+    for f in link.request(p.NV_READ, key.to_bytes(2, "little") + (1000).to_bytes(2, "little")):
+        if len(f.raw) >= 8:
+            n = f.raw[6] | (f.raw[7] << 8)
+            if len(f.raw) >= 8 + n:
+                return bytes(f.raw[8:8 + n])
+    # The reply does not echo the key, so never guess: a missing reply stops everything.
+    raise DeviceError(f"no reply to NV read {key:#06x}")
+
+
+def nv_write(link: Link, key: int, value: bytes) -> None:
+    frames = link.request(p.NV_WRITE, key.to_bytes(2, "little") + value, timeout=8.0, ack_only=True)
+    if not frames or frames[-1].status != 0:
+        raise DeviceError(f"NV write {key:#06x} rejected: {frames[-1].raw.hex() if frames else 'no reply'}")
+
+
+def read_slot(link: Link, slot: int) -> tuple[bytes, bytes]:
+    coef_key, ui_key = p.SLOT_KEYS[slot]
+    return nv_read(link, coef_key), nv_read(link, ui_key)
+
+
+def read_slot_twice(link: Link, slot: int) -> tuple[bytes, bytes, bool]:
+    a = read_slot(link, slot)
+    b = read_slot(link, slot)
+    return a[0], a[1], a == b
+
+
+def write_slot(link: Link, slot: int, coef: bytes, ui: bytes) -> None:
+    coef_key, ui_key = p.SLOT_KEYS[slot]
+    nv_write(link, coef_key, coef)
+    nv_write(link, ui_key, ui)
+    if read_slot(link, slot) != (coef, ui):
+        raise DeviceError("read-back after write does not match")
+
+
+def realtime(link: Link, coef: bytes) -> None:
+    frames = link.request(p.PEQ_REALTIME, b"\x00" + coef, timeout=8.0, ack_only=True)
+    if not frames or frames[-1].status != 0:
+        raise DeviceError(f"realtime EQ rejected: {frames[-1].raw.hex() if frames else 'no reply'}")
