@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -13,6 +14,10 @@ from . import protocol as p
 
 SPP_UUID = "00000000-0000-0000-0099-AABBCCDDEEFF"
 DEFAULT_BRIDGE = Path(__file__).resolve().parent.parent / "bridge" / "rfcomm_bridge"
+
+
+SLOT_SIZES = {p.coef_size(n) for n in range(9, p.MAX_SLOT_BANDS + 1)}
+LIVE_SIZES = {p.coef_size(n) for n in range(9, p.MAX_LIVE_BANDS + 1)}
 
 
 class Blocked(PermissionError):
@@ -44,9 +49,9 @@ class Policy:
             if self.write_slot in (1, 2) and len(body) > 2:
                 key, n = body[0] | (body[1] << 8), len(body) - 2
                 coef_key, ui_key = p.SLOT_KEYS[self.write_slot]
-                ok = (key == coef_key and n in (p.COEF_9, p.COEF_10)) or (key == ui_key and n == p.UI_9)
+                ok = (key == coef_key and n in SLOT_SIZES) or (key == ui_key and n == p.UI_9)
         elif rid == p.PEQ_REALTIME:
-            ok = self.realtime and len(body) in (p.COEF_9 + 1, p.COEF_10 + 1) and body[0] == 0
+            ok = self.realtime and len(body) - 1 in LIVE_SIZES and body[0] == 0
         elif rid == p.PEQ_SELECT:
             ok = self.select_index is not None and body == bytes([0, 0, self.select_index])
         else:
@@ -60,19 +65,21 @@ class BridgeError(RuntimeError):
 
 
 class Link:
+    """A running bridge process: frames go to its stdin, replies come from its stdout,
+    its log lines from stderr. A pump thread turns stdout bytes into frames on a queue."""
+
+    _EOF = None                                    # queue marker: the bridge has gone
+
     def __init__(self, mac: str, policy: Policy | None = None, bridge: str | None = None,
                  verbose: bool = True):
         self.mac = mac
         self.policy = policy or Policy()
         self.bridge = bridge or os.environ.get("A1000EQ_BRIDGE") or str(DEFAULT_BRIDGE)
         self.verbose = verbose
-        self.proc: subprocess.Popen | None = None
-        self.buf = bytearray()
-        self.cv = threading.Condition()
-        self.closed = False
-        self._connected = threading.Event()
+        self._bridge_proc: subprocess.Popen | None = None
+        self._frames: queue.Queue = queue.Queue()
+        self._ready = threading.Event()
 
-    # -- lifecycle --
     def __enter__(self):
         self.open()
         return self
@@ -80,95 +87,103 @@ class Link:
     def __exit__(self, *exc):
         self.close()
 
+    # -- process --
     def open(self, timeout: float = 25.0) -> None:
-        cmd = [self.bridge, "bridge", self.mac, SPP_UUID]
         if self.bridge.endswith(".py"):
-            cmd = [sys.executable] + cmd
-        elif not os.path.exists(self.bridge):
+            argv = [sys.executable, self.bridge]
+        elif os.path.exists(self.bridge):
+            argv = [self.bridge]
+        else:
             raise BridgeError(f"{self.bridge} not found: build it first (see README)")
-        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.PIPE, bufsize=0)
-        threading.Thread(target=self._read_stdout, daemon=True).start()
-        threading.Thread(target=self._read_stderr, daemon=True).start()
-        deadline = time.monotonic() + timeout
-        while not self._connected.wait(0.1):
-            if self.proc.poll() is not None or time.monotonic() > deadline:
-                code = self.proc.poll()
+        self._bridge_proc = proc = subprocess.Popen(
+            argv + ["bridge", self.mac, SPP_UUID],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+        for target in (self._pump_frames, self._pump_log):
+            threading.Thread(target=target, daemon=True).start()
+        give_up = time.monotonic() + timeout
+        while not self._ready.wait(0.1):
+            code = proc.poll()
+            if code is not None or time.monotonic() > give_up:
                 self.close()
                 hint = " (exit 134: allow Bluetooth for your terminal app)" if code in (134, -6) else ""
                 raise BridgeError(f"bridge did not connect{hint}; see [bridge] lines above")
         self.drain(0.5)
 
     def close(self) -> None:
-        self.closed = True
-        if self.proc:
-            if self.proc.poll() is None:
-                try:
-                    self.proc.stdin.close()
-                    self.proc.wait(timeout=2)
-                except Exception:
-                    self.proc.kill()
-                    self.proc.wait(timeout=2)
-            for pipe in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
-                try:
-                    pipe.close()
-                except Exception:
-                    pass
-        with self.cv:
-            self.cv.notify_all()
-
-    def _read_stdout(self):
-        fd = self.proc.stdout.fileno()
-        while True:
+        proc = self._bridge_proc
+        if proc is None:
+            return
+        if proc.poll() is None:
             try:
-                chunk = os.read(fd, 4096)
-            except OSError:
-                break
-            if not chunk:
-                break
-            with self.cv:
-                self.buf.extend(chunk)
-                self.cv.notify_all()
-        with self.cv:
-            self.closed = True
-            self.cv.notify_all()
+                proc.stdin.close()                 # the bridge exits when its input ends
+                proc.wait(timeout=2)
+            except Exception:
+                proc.kill()
+                proc.wait(timeout=2)
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                stream.close()
+            except Exception:
+                pass
+        self._frames.put(self._EOF)
 
-    def _read_stderr(self):
-        for line in iter(self.proc.stderr.readline, b""):
-            text = line.decode("utf-8", "replace").rstrip()
-            if text.startswith("connected:"):
-                self._connected.set()
-            if text and self.verbose:
-                print(f"[bridge] {text}", file=sys.stderr, flush=True)
+    def _pump_frames(self) -> None:
+        pending = bytearray()
+        out = self._bridge_proc.stdout
+        try:
+            for chunk in iter(lambda: out.read(65536), b""):     # unbuffered: returns what is there
+                pending += chunk
+                frame = p.take(pending)
+                while frame is not None:
+                    self._frames.put(frame)
+                    frame = p.take(pending)
+        except (OSError, ValueError):
+            pass
+        self._frames.put(self._EOF)
+
+    def _pump_log(self) -> None:
+        for raw_line in self._bridge_proc.stderr:
+            line = raw_line.decode("utf-8", "replace").rstrip()
+            if line.startswith("connected:"):
+                self._ready.set()
+            if line and self.verbose:
+                print(f"[bridge] {line}", file=sys.stderr, flush=True)
 
     # -- frames --
     def send(self, frame: bytes) -> None:
         self.policy.check(frame)                      # raises before anything is written
         try:
-            self.proc.stdin.write(frame)
-            self.proc.stdin.flush()
+            self._bridge_proc.stdin.write(frame)
+            self._bridge_proc.stdin.flush()
         except (BrokenPipeError, OSError) as e:
             raise BridgeError(f"bridge closed: {e}") from e
 
     def read(self, timeout: float) -> p.Frame:
-        deadline = time.monotonic() + timeout
-        with self.cv:
-            while True:
-                f = p.take(self.buf)
-                if f:
-                    return f
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    raise TimeoutError
-                if self.closed:
-                    raise BridgeError("bridge closed")
-                self.cv.wait(min(left, 0.2))
+        try:
+            frame = self._frames.get(timeout=max(0.0, timeout))
+        except queue.Empty:
+            raise TimeoutError from None
+        if frame is self._EOF:
+            self._frames.put(self._EOF)               # keep the marker for later readers
+            raise BridgeError("bridge closed")
+        return frame
 
-    def drain(self, seconds: float) -> None:
-        end = time.monotonic() + seconds
+    def _discard_queued(self) -> None:
         while True:
             try:
-                self.read(max(0.02, end - time.monotonic()))
+                frame = self._frames.get_nowait()
+            except queue.Empty:
+                return
+            if frame is self._EOF:
+                self._frames.put(self._EOF)
+                return
+
+    def drain(self, seconds: float) -> None:
+        """Read and drop whatever arrives during `seconds`."""
+        stop = time.monotonic() + seconds
+        while (left := stop - time.monotonic()) > 0:
+            try:
+                self.read(left)
             except TimeoutError:
                 return
 
@@ -177,21 +192,18 @@ class Link:
         """Send one command; collect replies with the same id until an indication
         (or, when no indication is expected, until a reply carrying data, or with
         ack_only until the first plain response)."""
-        with self.cv:                                 # drop late replies to earlier requests
-            while p.take(self.buf):
-                pass
+        self._discard_queued()                        # late replies to earlier requests
         self.send(p.build(race_id, payload))
-        deadline = time.monotonic() + timeout
-        got: list[p.Frame] = []
-        while time.monotonic() < deadline:
+        stop = time.monotonic() + timeout
+        replies: list[p.Frame] = []
+        while (left := stop - time.monotonic()) > 0:
             try:
-                f = self.read(max(0.05, deadline - time.monotonic()))
+                frame = self.read(left)
             except TimeoutError:
                 break
-            if f.race_id != race_id:
-                continue
-            got.append(f)
-            if (f.kind == p.INDICATION or (ack_only and f.kind == p.RESPONSE)
-                    or (not want_indication and len(f.raw) > 7)):
-                break
-        return got
+            if frame.race_id == race_id:
+                replies.append(frame)
+                if (frame.kind == p.INDICATION or (ack_only and frame.kind == p.RESPONSE)
+                        or (not want_indication and len(frame.body) > 1)):
+                    break
+        return replies

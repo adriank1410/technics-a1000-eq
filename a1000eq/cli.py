@@ -93,6 +93,10 @@ def cmd_write(a) -> None:
     orig_coef, orig_ui, _ = need_original(a.mac, a.slot)
     order = [r for r, _ in p.coef_rates(orig_coef)]
     new_coef = p.reorder_rates(store.unb64(entry["coef"]), order)
+    if p.band_count(new_coef) > p.MAX_SLOT_BANDS:
+        fail(f"{a.preset} has {p.band_count(new_coef)} bands; the firmware may take up to 15, but "
+             f"only records of up to {p.MAX_SLOT_BANDS} bands can be read back to verify them, so this "
+             f"tool does not store larger ones. Try it with `live` instead")
     new_ui = p.build_ui(p.slider_bands(entry["sliders"]))
     policy = Policy(write_slot=a.slot, select_index=p.GROUP_INDEX[a.slot] if a.select else None)
     with Link(a.mac, policy) as link:
@@ -166,7 +170,7 @@ def cmd_presets(a) -> None:
             continue
         extra = ", ".join(f"{f:g} Hz {g:+g} dB Q{q:g}" for f, g, q in e["extra"]) or "none"
         sl = " ".join(f"{l}:{v:+g}" for l, v in zip(p.SLIDER_LABELS, e["sliders"]))
-        print(f"{name}: {e['desc']}\n   sliders {sl}\n   extra band: {extra}")
+        print(f"{name}: {e['desc']}\n   sliders {sl}\n   extra bands: {extra}")
 
 
 def cmd_make_preset(a) -> None:
@@ -234,10 +238,10 @@ def main(argv=None) -> None:
     src.add_argument("--base-slot", type=int, choices=[1, 2, 3], help="start from this slot's original sliders")
     src.add_argument("--sliders", help="8 values: 110 250 500 1k 2.5k 4k 8k 12k")
     src.add_argument("--band", action="append", metavar="TYPE:FREQ:GAIN:Q",
-                     help="own band instead of the app's sliders (up to 10), "
+                     help="own band instead of the app's sliders (up to 11 to store, 15 with live), "
                           "TYPE peaking, low_shelf or high_shelf, e.g. peaking:6250:-3:3")
     sp.add_argument("--set", action="append", metavar="LABEL=GAIN", help="change one slider, e.g. 12k=-6")
-    sp.add_argument("--extra", action="append", metavar="FREQ:GAIN:Q", help="extra peaking band, e.g. 6250:-3:3")
+    sp.add_argument("--extra", action="append", metavar="FREQ:GAIN:Q", help="extra peaking band (up to 2 to store, 6 with live), e.g. 6250:-3:3")
     sp.add_argument("--desc")
 
     a = ap.parse_args(argv)

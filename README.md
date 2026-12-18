@@ -5,14 +5,14 @@
 A small macOS command-line tool for the custom EQ slots of the **Technics EAH-A1000** headphones.
 
 The Technics Audio Connect app gives you 8 sliders at fixed frequencies. The headphones run a
-parametric EQ underneath. This tool lets you add one more band than the app can show, for
-example a narrow cut at a frequency no slider reaches, or replace the sliders with up to 10
-parametric bands of your own. You keep using the app as usual to switch presets.
+parametric EQ underneath. This tool lets you add bands the app can't show, for example a
+narrow cut at a frequency no slider reaches, or replace the sliders with up to 11 parametric
+bands of your own (15 to try out with `live`). You keep using the app as usual to switch presets.
 
 What it does:
 
 - reads the firmware, battery and all three Custom slots, and keeps a backup of them (read-only);
-- makes a preset from your own slider values plus one extra band, or from up to 10 bands of your own;
+- makes a preset from your own slider values plus extra bands, or from up to 11 bands of your own (15 with `live`);
 - stores a preset in **Custom 1 or 2**, checks it by reading it back and can make it active;
 - puts the original slot back at any time;
 - switches the active Custom preset.
@@ -31,17 +31,21 @@ Pixel running Technics Audio Connect. Commands that change anything (`write`, `r
 their exact sizes, can be written. If you try another firmware or model, please open an issue
 with the `probe` output.
 
+Not yet tried on the headphones: records of 11 bands in a slot and 12 to 15 bands with `live`
+(the 15-band limit was measured on an EAH-AZ100), and the connection code as rewritten in this
+version (it passes the same tests against a simulated headset). Reports welcome.
+
 ## How it works, briefly
 
 The tool opens the headphones' serial channel (RFCOMM) through a small Swift helper in
 `bridge/`. It then speaks the Airoha RACE protocol the app uses. Each Custom slot is two
 records in the headphones' settings memory:
 
-- **coefficients:** what the DSP plays, 9 bands from the app, 10 with this tool;
+- **coefficients:** what the DSP plays, 9 bands from the app, up to 11 with this tool;
 - **UI record:** what the app displays, always the app's 9 bands.
 
-The tool writes 10-band coefficients together with a 9-band UI record in the app's own format,
-so the app keeps working. The extra band stays invisible there.
+The tool writes its coefficients together with a 9-band UI record in the app's own format,
+so the app keeps working. The extra bands stay invisible there.
 
 ## What the app's sliders really do
 
@@ -117,15 +121,16 @@ python3 -m a1000eq restore AA:BB:CC:DD:EE:FF --slot 1    # put the original slot
 
 - `--base-slot N` or `--sliders "2 0 1 2 -3 2 0 -7"` (one of the two is required, or `--band`, see below): start from the original sliders of Custom N, or give all 8 sliders yourself, in the order 110, 250, 500, 1k, 2.5k, 4k, 8k, 12k;
 - `--set 12k=-6`: change one slider (repeatable);
-- `--extra FREQ:GAIN:Q`: one extra peaking band (frequency 20–20000 Hz, gain −12…+6 dB, Q 0.3–10).
+- `--extra FREQ:GAIN:Q`: an extra peaking band (frequency 20–20000 Hz, gain −12…+6 dB, Q 0.3–10),
+  repeatable: up to 2 for a preset you store, up to 6 for `live`.
 
 Slider values are whole dB from −10 to +10, like the app's.
 
-### Full parametric mode: up to 10 bands of your own
+### Full parametric mode: up to 11 bands of your own
 
 The headphones do not know about sliders; they just play a list of filters. With `--band`
-instead of `--base-slot`/`--sliders`, the preset uses only your own bands, up to 10, and the
-app shows all sliders at 0:
+instead of `--base-slot`/`--sliders`, the preset uses only your own bands, and the app shows
+all sliders at 0:
 
 ```sh
 python3 -m a1000eq make-preset AA:BB:CC:DD:EE:FF my-peq \
@@ -135,12 +140,18 @@ python3 -m a1000eq live AA:BB:CC:DD:EE:FF --preset my-peq      # listen first
 python3 -m a1000eq write AA:BB:CC:DD:EE:FF --slot 2 --preset my-peq --select
 ```
 
-`--band TYPE:FREQ:GAIN:Q`, repeatable up to 10 times: TYPE is `peaking`, `low_shelf` or
+`--band TYPE:FREQ:GAIN:Q`, repeatable: TYPE is `peaking`, `low_shelf` or
 `high_shelf`; frequency 20–20000 Hz, gain −12…+10 dB, Q 0.3–10. It cannot be combined with
-`--set` or `--extra`. Unused bands are filled with 0 dB bands, which pass the signal unchanged.
+`--set` or `--extra`. With fewer than 10 bands the rest is filled with 0 dB bands, which pass
+the signal unchanged.
 For shelves, Q around 0.7 gives a smooth slope; a higher Q adds a bump near the corner frequency.
-10 is the largest band count tested on hardware; whether the firmware takes more is not known.
-All three filter types match the app's library byte for byte.
+All three filter types match the app's library byte for byte, for 1 to 15 bands.
+
+**How many bands.** The firmware takes up to 15 bands (measured on an EAH-AZ100; see Status), but the headphones return at most 1000
+bytes when a slot is read. A record of 11 bands is 924 bytes; 12 bands would be 1004. So 11 is
+the most this tool stores: everything it writes is read back and compared byte for byte, and
+a backup has to be complete to be any use. Presets with 12 to 15 bands work with `live`, which
+plays them until you switch presets or power off, and `write` refuses them.
 
 **Big boosts and deep cuts.** The DSP works in fixed point, so the app's PEQ library keeps the
 signal inside each filter in range. If the combined EQ curve peaks above +12 dB, it lowers the
@@ -206,7 +217,8 @@ generator's output against reference results from the app's library.
   engineering this tool stands on. That project worked out the RACE commands, the EQ slot keys
   and formats, and the band layout of the app. Its PEQ generator served as the reference the
   built-in generator was checked against. This repository is an independent implementation and
-  contains no code from that project.
+  contains no code from that project. The protocol facts it relies on (command ids, record
+  layouts, the 15-band and 1000-byte read limits) come from that project's documentation.
 
 ## License
 

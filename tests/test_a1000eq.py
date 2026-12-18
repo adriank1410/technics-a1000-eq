@@ -37,6 +37,14 @@ def nv(key, value=b""):
     return p.build(p.NV_WRITE, key.to_bytes(2, "little") + value)
 
 
+ELEVEN = ["low_shelf:60:4:0.7", "peaking:120:-1.5:1.4", "peaking:300:1:1", "peaking:800:-1:2",
+          "peaking:1500:0.5:1.5", "peaking:2800:-2:2", "peaking:4200:1.5:3", "peaking:6250:-3:3",
+          "peaking:8500:-1:4", "peaking:11000:-2:3", "high_shelf:14000:-1.5:0.8"]
+FIFTEEN = ["low_shelf:40:5:0.6", "peaking:70:1:1", "peaking:110:-1:1.4", "peaking:200:-2:1", "peaking:350:1:1.2",
+           "peaking:600:-0.5:2", "peaking:1000:1:1.5", "peaking:1700:-1:2", "peaking:2600:-2.5:2.5",
+           "peaking:3500:2:3", "peaking:5000:-1:3", "peaking:6300:-3:4", "peaking:8000:1.5:3",
+           "peaking:11000:-2:2", "high_shelf:13000:-3:0.7"]
+
 class PolicyTest(unittest.TestCase):
     def blocked(self, policy, frame):
         try:
@@ -63,6 +71,8 @@ class PolicyTest(unittest.TestCase):
         self.assertFalse(self.blocked(pol, nv(0xEF00, bytes(167))))
         self.assertTrue(self.blocked(pol, nv(0xEF00, bytes(185))))    # 10-band UI record: never
         self.assertTrue(self.blocked(pol, nv(0xE42C, bytes(800))))
+        self.assertFalse(self.blocked(pol, nv(0xE42C, bytes(924))))    # 11 bands: still readable
+        self.assertTrue(self.blocked(pol, nv(0xE42C, bytes(1004))))    # 12 bands: past the read limit
         self.assertTrue(self.blocked(pol, nv(0xE42D, bytes(764))))    # other slot
         self.assertTrue(self.blocked(pol, nv(0xE42E, bytes(764))))    # Custom 3
         self.assertTrue(self.blocked(Policy(write_slot=3), nv(0xE42E, bytes(764))))
@@ -74,6 +84,8 @@ class PolicyTest(unittest.TestCase):
         self.assertTrue(self.blocked(pol, p.build(p.PEQ_SELECT, b"\x00\x00\x0a\x00")))
         self.assertFalse(self.blocked(pol, p.build(p.PEQ_REALTIME, bytes(845))))
         self.assertTrue(self.blocked(pol, p.build(p.PEQ_REALTIME, b"\x01" + bytes(844))))
+        self.assertFalse(self.blocked(pol, p.build(p.PEQ_REALTIME, bytes(1245))))   # 15 bands
+        self.assertTrue(self.blocked(pol, p.build(p.PEQ_REALTIME, bytes(1325))))    # 16 bands
         bad = bytearray(p.build(p.PEQ_ACTIVE, b"\x00\x00"))
         bad[2] += 1
         self.assertTrue(self.blocked(pol, bytes(bad)))                 # length mismatch
@@ -294,9 +306,11 @@ class PeqTest(unittest.TestCase):
              "ec514efd9ff256da52750c98458416d280e4fbfa261081d92566c1809f337f07"),
             (["high_shelf:456.6:7.3:7.28", "high_shelf:3279.4:-5.5:3.91"],     # peak above +18 dB: gain capped
              "4583121ed23e03f5fe8469e8facca58b5491b86ed7e220120fa3fb1424ab8d59"),
+            (ELEVEN, "4d06a97c7ae010d73b15b2db15d1f62d6b4ef8887ff39cd79fc90e0fded39644"),   # largest stored
+            (FIFTEEN, "bb7f15cbb4a43c97cb11c9dbb4ab4af5b76bc4a43c77ae3e069c3a104da36ea3"),  # live only
         ):
             bands = [parse_band(x) for x in specs]
-            full = bands + [NEUTRAL] * (10 - len(bands))
+            full = bands + [NEUTRAL] * max(0, 10 - len(bands))
             self.assertEqual(hashlib.sha256(peq.coefficients(full)).hexdigest(), digest, specs)
 
     def test_ambiguous_threshold_refused(self):
@@ -329,7 +343,7 @@ class GeneratorTest(unittest.TestCase):
         self.assertEqual(e["sliders"][6], 0)
         self.assertEqual(p.band_count(store.unb64(e["coef"])), 10)
         self.assertEqual(e["self_test_slots"], [1, 2, 3])
-        for bad in (["--extra", "6250:-30:3"], ["--extra", "5:-3:3"], ["--extra", "6250:-3:3", "--extra", "500:1:1"],
+        for bad in (["--extra", "6250:-30:3"], ["--extra", "5:-3:3"], ["--extra", "6250:-3:3"] * 7,
                     ["--set", "12k=40"]):
             code, _ = run("make-preset", MAC, "bad", "--base-slot", "3", *bad)
             self.assertIsNotNone(code, bad)
@@ -352,11 +366,25 @@ class GeneratorTest(unittest.TestCase):
         self.assertEqual(len(coef), p.COEF_10)
         self.assertEqual(p.sliders_from_ui(ui), [0.0] * 8)            # the app shows flat sliders
         for bad in (["--band", "notch:1000:-3:2"], ["--band", "peaking:1000:-3"], ["--band", "peaking:1000:15:2"],
-                    ["--band", "peaking:1000:-3:2", "--extra", "500:1:1"], ["--band", "peaking:1000:-3:2"] * 11,
+                    ["--band", "peaking:1000:-3:2", "--extra", "500:1:1"], ["--band", "peaking:1000:-3:2"] * 16,
                     ["--band", "peaking:1000:-3:2", "--set", "8k=0"]):
             code, _ = run("make-preset", MAC, "bad", *bad)
             self.assertIsNotNone(code, bad)
         self.assertNotIn("bad", store.presets(MAC))
+
+    def test_eleven_bands_stored_fifteen_live_only(self):
+        run("probe", MAC)
+        for name, specs in (("eleven", ELEVEN), ("fifteen", FIFTEEN)):
+            code, out = run("make-preset", MAC, name, *[a for x in specs for a in ("--band", x)])
+            self.assertIsNone(code, out)
+        code, out = run("write", MAC, "--slot", "2", "--preset", "eleven")
+        self.assertIsNone(code, out)
+        self.assertEqual(len(self.env.slot(2)[0]), p.coef_size(11))
+        code, _ = run("write", MAC, "--slot", "1", "--preset", "fifteen")
+        self.assertIn("read back", code)
+        self.assertEqual(len(self.env.slot(1)[0]), p.COEF_9)            # untouched
+        code, out = run("live", MAC, "--preset", "fifteen")
+        self.assertIsNone(code, out)
 
     def test_self_test_mismatch_refuses(self):
         st = self.env.read()
