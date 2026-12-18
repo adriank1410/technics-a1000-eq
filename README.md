@@ -31,6 +31,10 @@ Pixel running Technics Audio Connect. Commands that change anything (`write`, `r
 their exact sizes, can be written. If you try another firmware or model, please open an issue
 with the `probe` output.
 
+Not yet tried on the headphones: records of 11 bands in a slot and 12 to 15 bands with `live`
+(the 15-band limit was measured on an EAH-AZ100), and the connection code as rewritten in this
+version (it passes the same tests against a simulated headset). Reports welcome.
+
 ## How it works, briefly
 
 The tool opens the headphones' serial channel (RFCOMM) through a small Swift helper in
@@ -143,7 +147,7 @@ the signal unchanged.
 For shelves, Q around 0.7 gives a smooth slope; a higher Q adds a bump near the corner frequency.
 All three filter types match the app's library byte for byte, for 1 to 15 bands.
 
-**How many bands.** The firmware takes up to 15 bands, but the headphones return at most 1000
+**How many bands.** The firmware takes up to 15 bands (measured on an EAH-AZ100; see Status), but the headphones return at most 1000
 bytes when a slot is read. A record of 11 bands is 924 bytes; 12 bands would be 1004. So 11 is
 the most this tool stores: everything it writes is read back and compared byte for byte, and
 a backup has to be complete to be any use. Presets with 12 to 15 bands work with `live`, which

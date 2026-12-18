@@ -94,7 +94,7 @@ def cmd_write(a) -> None:
     order = [r for r, _ in p.coef_rates(orig_coef)]
     new_coef = p.reorder_rates(store.unb64(entry["coef"]), order)
     if p.band_count(new_coef) > p.MAX_SLOT_BANDS:
-        fail(f"{a.preset} has {p.band_count(new_coef)} bands; the headphones can store up to 15, but "
+        fail(f"{a.preset} has {p.band_count(new_coef)} bands; the firmware may take up to 15, but "
              f"only records of up to {p.MAX_SLOT_BANDS} bands can be read back to verify them, so this "
              f"tool does not store larger ones. Try it with `live` instead")
     new_ui = p.build_ui(p.slider_bands(entry["sliders"]))

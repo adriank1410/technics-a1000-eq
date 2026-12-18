@@ -78,7 +78,6 @@ class Link:
         self.verbose = verbose
         self._bridge_proc: subprocess.Popen | None = None
         self._frames: queue.Queue = queue.Queue()
-        self._gone = False
         self._ready = threading.Event()
 
     def __enter__(self):
@@ -111,7 +110,7 @@ class Link:
         self.drain(0.5)
 
     def close(self) -> None:
-        proc, self._gone = self._bridge_proc, True
+        proc = self._bridge_proc
         if proc is None:
             return
         if proc.poll() is None:
@@ -140,7 +139,6 @@ class Link:
                     frame = p.take(pending)
         except (OSError, ValueError):
             pass
-        self._gone = True
         self._frames.put(self._EOF)
 
     def _pump_log(self) -> None:

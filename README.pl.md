@@ -32,6 +32,10 @@ procesorem Intel), z Pixelem z aplikacją Technics Audio Connect. Polecenia, kt�
 `--unverified-firmware`. Ta flaga nie rozszerza listy dozwolonych operacji: zapisać można wyłącznie klucze slotów EQ, i to tylko w dokładnie znanych rozmiarach.
 Jeśli spróbujesz z innym firmware albo modelem, załóż zgłoszenie (issue) z wynikiem `probe`.
 
+Jeszcze nie sprawdzone na słuchawkach: zapis 11 pasm do slotu, 12–15 pasm przez `live` (limit
+15 pasm zmierzono na EAH-AZ100) oraz przepisany w tej wersji kod połączenia (przechodzi te same
+testy na symulowanym urządzeniu). Chętnie przyjmę zgłoszenia.
+
 ## Jak to działa
 
 Narzędzie otwiera kanał szeregowy słuchawek (RFCOMM) przez mały pomocniczy program w Swifcie
@@ -147,7 +151,7 @@ z `--set` ani `--extra`. Jeśli pasm jest mniej niż 10, narzędzie dopełnia je
 które nie zmieniają dźwięku. Przy półkach Q około 0,7 daje łagodne zbocze, a wyższe Q dodaje garb przy
 częstotliwości granicznej. Wszystkie trzy typy filtrów zgadzają się co do bajtu z biblioteką aplikacji, od 1 do 15 pasm.
 
-**Ile pasm.** Firmware przyjmuje do 15 pasm, ale przy odczycie slotu słuchawki zwracają
+**Ile pasm.** Firmware przyjmuje do 15 pasm (zmierzone na EAH-AZ100, patrz Stan), ale przy odczycie slotu słuchawki zwracają
 najwyżej 1000 bajtów. Rekord 11 pasm ma 924 bajty, a 12 pasm miałby 1004. Dlatego narzędzie
 zapisuje najwyżej 11 pasm: wszystko, co zapisze, odczytuje z powrotem i porównuje co do bajtu,
 a kopia zapasowa ma sens tylko wtedy, gdy jest kompletna. Presety z 12–15 pasmami działają

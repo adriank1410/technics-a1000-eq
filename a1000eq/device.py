@@ -47,7 +47,7 @@ def select_group(link: Link, index: int) -> None:
 
 
 def nv_read(link: Link, key: int) -> bytes:
-    for f in link.request(p.NV_READ, key.to_bytes(2, "little") + (1000).to_bytes(2, "little")):
+    for f in link.request(p.NV_READ, key.to_bytes(2, "little") + p.NV_READ_MAX.to_bytes(2, "little")):
         if len(f.body) >= 2:
             (size,) = struct.unpack_from("<H", f.body)    # body: value length, value
             value = f.body[2:2 + size]
