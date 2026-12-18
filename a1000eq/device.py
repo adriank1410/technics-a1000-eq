@@ -1,6 +1,8 @@
 """Headset operations on top of a Link."""
 from __future__ import annotations
 
+import struct
+
 from . import protocol as p
 from .transport import Link
 
@@ -12,41 +14,45 @@ class DeviceError(RuntimeError):
     pass
 
 
+def _describe(f: p.Frame) -> str:
+    return f"status {f.status}, body {f.body.hex()}"
+
+
 def firmware(link: Link) -> str | None:
     for f in link.request(p.VERSION, b"\x00", want_indication=True):
-        data = f.raw[7:]
-        if f.kind == p.INDICATION and len(data) >= 2:
-            return data[2:2 + data[1]].decode("ascii", "replace")
+        if f.kind == p.INDICATION and len(f.body) >= 3:
+            size = f.body[2]                       # body: status, 0, length, ASCII version
+            return f.body[3:3 + size].decode("ascii", "replace")
     return None
 
 
 def battery(link: Link) -> int | None:
     for f in link.request(p.BATTERY, b"\x00", want_indication=True):
-        data = f.raw[7:]
-        if f.kind == p.INDICATION and len(data) >= 2:
-            return data[1]
+        if f.kind == p.INDICATION and len(f.body) >= 3:
+            return f.body[2]                       # body: status, 0, percent
     return None
 
 
 def active_group(link: Link) -> int:
     frames = link.request(p.PEQ_ACTIVE, b"\x00\x00")
-    if not frames or frames[-1].status != 0 or len(frames[-1].raw) <= 9:
+    if not frames or frames[-1].status != 0 or len(frames[-1].body) < 4:
         raise DeviceError("no valid reply to the active-preset query")
-    return frames[-1].raw[9]
+    return frames[-1].body[3]
 
 
 def select_group(link: Link, index: int) -> None:
     frames = link.request(p.PEQ_SELECT, bytes([0, 0, index]), timeout=4.0, ack_only=True)
     if not frames or frames[-1].status != 0:
-        raise DeviceError(f"preset select rejected: {frames[-1].raw.hex() if frames else 'no reply'}")
+        raise DeviceError(f"preset select rejected: {_describe(frames[-1]) if frames else 'no reply'}")
 
 
 def nv_read(link: Link, key: int) -> bytes:
     for f in link.request(p.NV_READ, key.to_bytes(2, "little") + (1000).to_bytes(2, "little")):
-        if len(f.raw) >= 8:
-            n = f.raw[6] | (f.raw[7] << 8)
-            if len(f.raw) >= 8 + n:
-                return bytes(f.raw[8:8 + n])
+        if len(f.body) >= 2:
+            (size,) = struct.unpack_from("<H", f.body)    # body: value length, value
+            value = f.body[2:2 + size]
+            if len(value) == size:
+                return value
     # The reply does not echo the key, so never guess: a missing reply stops everything.
     raise DeviceError(f"no reply to NV read {key:#06x}")
 
@@ -54,7 +60,7 @@ def nv_read(link: Link, key: int) -> bytes:
 def nv_write(link: Link, key: int, value: bytes) -> None:
     frames = link.request(p.NV_WRITE, key.to_bytes(2, "little") + value, timeout=8.0, ack_only=True)
     if not frames or frames[-1].status != 0:
-        raise DeviceError(f"NV write {key:#06x} rejected: {frames[-1].raw.hex() if frames else 'no reply'}")
+        raise DeviceError(f"NV write {key:#06x} rejected: {_describe(frames[-1]) if frames else 'no reply'}")
 
 
 def read_slot(link: Link, slot: int) -> tuple[bytes, bytes]:
@@ -79,4 +85,4 @@ def write_slot(link: Link, slot: int, coef: bytes, ui: bytes) -> None:
 def realtime(link: Link, coef: bytes) -> None:
     frames = link.request(p.PEQ_REALTIME, b"\x00" + coef, timeout=8.0, ack_only=True)
     if not frames or frames[-1].status != 0:
-        raise DeviceError(f"realtime EQ rejected: {frames[-1].raw.hex() if frames else 'no reply'}")
+        raise DeviceError(f"realtime EQ rejected: {_describe(frames[-1]) if frames else 'no reply'}")

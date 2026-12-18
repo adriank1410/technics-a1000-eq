@@ -16,8 +16,9 @@ SLIDER_RANGE = (-10, 10)
 EXTRA_FREQ = (20.0, 20000.0)
 EXTRA_GAIN = (-12.0, 6.0)
 EXTRA_Q = (0.3, 10.0)
-MAX_EXTRA = 1                       # 9 app bands + 1 extra = 10, the largest count verified
-MAX_BANDS = 10                      # parametric mode: own bands, the largest count verified
+MAX_EXTRA = p.MAX_LIVE_BANDS - 9    # 9 app bands + extras (above p.MAX_SLOT_BANDS in total: live only)
+MAX_BANDS = p.MAX_LIVE_BANDS        # parametric mode: own bands (above p.MAX_SLOT_BANDS: live only)
+PAD_TO = 10                         # fewer own bands are padded with neutral ones to this verified size
 BAND_TYPES = {"peaking": p.PEAKING, "low_shelf": p.LOW_SHELF, "high_shelf": p.HIGH_SHELF}
 BAND_GAIN = (-12.0, 10.0)           # checked against the app's library; on hardware only up to +6 so far
 NEUTRAL = (p.PEAKING, 1000.0, 0.0, 1.0)   # 0 dB: passes the signal unchanged
@@ -93,11 +94,11 @@ def parse_band(text: str) -> tuple[int, float, float, float]:
 
 
 def make_parametric(mac: str, name: str, bands: list[tuple[int, float, float, float]], desc: str) -> dict:
-    """Up to 10 own bands instead of the app's; the app then shows all sliders at 0."""
+    """Up to 15 own bands instead of the app's; the app then shows all sliders at 0."""
     if not 1 <= len(bands) <= MAX_BANDS:
         raise GenError(f"give 1 to {MAX_BANDS} bands")
     slots = self_test(mac)
-    coef = generate(bands + [NEUTRAL] * (MAX_BANDS - len(bands)))     # 10 bands: a verified record size
+    coef = generate(bands + [NEUTRAL] * max(0, PAD_TO - len(bands)))
     entry = {
         "desc": desc,
         "sliders": [0.0] * 8,
@@ -115,7 +116,7 @@ def make_preset(mac: str, name: str, sliders: list[float],
                 extras: list[tuple[int, float, float, float]], desc: str) -> dict:
     check_sliders(sliders)
     if len(extras) > MAX_EXTRA:
-        raise GenError(f"at most {MAX_EXTRA} extra band (10 bands in total) is supported")
+        raise GenError(f"at most {MAX_EXTRA} extra bands ({p.MAX_LIVE_BANDS} bands in total) are supported")
     slots = self_test(mac)
     coef = generate(p.slider_bands(sliders) + extras)
     entry = {

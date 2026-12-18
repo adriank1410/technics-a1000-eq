@@ -5,15 +5,15 @@
 Proste narzędzie wiersza poleceń na macOS do własnych presetów EQ w słuchawkach **Technics EAH-A1000**.
 
 Aplikacja Technics Audio Connect daje 8 suwaków na stałych częstotliwościach. Pod spodem
-słuchawki mają korektor parametryczny. To narzędzie pozwala dodać o jedno pasmo więcej, niż
-aplikacja potrafi pokazać, na przykład wąskie cięcie w miejscu, do którego nie sięga żaden
-suwak, albo zastąpić suwaki maksymalnie 10 własnymi pasmami parametrycznymi. Presety nadal
+słuchawki mają korektor parametryczny. To narzędzie pozwala dodać pasma, których aplikacja nie
+pokazuje, na przykład wąskie cięcie w miejscu, do którego nie sięga żaden suwak, albo zastąpić
+suwaki maksymalnie 11 własnymi pasmami parametrycznymi (15 do przesłuchania przez `live`). Presety nadal
 przełączasz w aplikacji.
 
 Co potrafi:
 
 - odczytać firmware, baterię i wszystkie trzy sloty Custom oraz zachować ich kopię (tylko odczyt);
-- przygotować preset z Twoich suwaków i jednego dodatkowego pasma albo z maksymalnie 10 własnych pasm;
+- przygotować preset z Twoich suwaków i dodatkowych pasm albo z maksymalnie 11 własnych pasm (15 przez `live`);
 - zapisać preset w **Custom 1 albo 2**, sprawdzić zapis ponownym odczytem i od razu go włączyć;
 - w każdej chwili przywrócić oryginalny slot;
 - przełączyć aktywny preset Custom.
@@ -38,11 +38,11 @@ Narzędzie otwiera kanał szeregowy słuchawek (RFCOMM) przez mały pomocniczy p
 (`bridge/`). Rozmawia z nimi protokołem Airoha RACE, tym samym co aplikacja. Każdy slot Custom
 to w pamięci ustawień dwa rekordy:
 
-- **współczynniki:** to, co faktycznie odtwarza procesor dźwięku: aplikacja zapisuje 9 pasm, to narzędzie 10;
+- **współczynniki:** to, co faktycznie odtwarza procesor dźwięku: aplikacja zapisuje 9 pasm, to narzędzie do 11;
 - **rekord UI:** to, co wyświetla aplikacja; zawsze 9 pasm z aplikacji.
 
-Narzędzie zapisuje 10-pasmowe współczynniki razem z 9-pasmowym rekordem UI w formacie
-aplikacji, dzięki czemu aplikacja działa dalej. Dodatkowego pasma po prostu w niej nie widać.
+Narzędzie zapisuje swoje współczynniki razem z 9-pasmowym rekordem UI w formacie aplikacji,
+dzięki czemu aplikacja działa dalej. Dodatkowych pasm po prostu w niej nie widać.
 
 ## Co naprawdę robią suwaki aplikacji
 
@@ -121,16 +121,17 @@ Opcje `make-preset`:
 
 - `--base-slot N` albo `--sliders "2 0 1 2 -3 2 0 -7"` (jedno z nich jest wymagane, albo `--band`, patrz niżej): suwaki z oryginalnego Custom N albo wszystkie 8 suwaków podane ręcznie, w kolejności 110, 250, 500, 1k, 2.5k, 4k, 8k, 12k;
 - `--set 12k=-6`: zmiana jednego suwaka (można powtarzać);
-- `--extra CZĘSTOTLIWOŚĆ:WZMOCNIENIE:Q`: jedno dodatkowe pasmo typu peaking (20–20000 Hz, −12…+6 dB, Q 0.3–10).
+- `--extra CZĘSTOTLIWOŚĆ:WZMOCNIENIE:Q`: dodatkowe pasmo typu peaking (20–20000 Hz, −12…+6 dB, Q 0.3–10).
+  Można je powtórzyć: do 2 razy w presecie do zapisania, do 6 razy przy `live`.
 
 Suwaki przyjmują całe dB od −10 do +10, tak jak w aplikacji. Wartości w poleceniach, także Q,
 podajesz z kropką (3.5).
 
-### Pełny tryb parametryczny: do 10 własnych pasm
+### Pełny tryb parametryczny: do 11 własnych pasm
 
 Słuchawki nic nie wiedzą o suwakach, odtwarzają po prostu listę filtrów. Z opcją `--band`
-zamiast `--base-slot` albo `--sliders` preset składa się wyłącznie z Twoich pasm, maksymalnie
-10, a aplikacja pokazuje wszystkie suwaki na 0:
+zamiast `--base-slot` albo `--sliders` preset składa się wyłącznie z Twoich pasm, a aplikacja
+pokazuje wszystkie suwaki na 0:
 
 ```sh
 python3 -m a1000eq make-preset AA:BB:CC:DD:EE:FF moj-peq \
@@ -140,12 +141,17 @@ python3 -m a1000eq live AA:BB:CC:DD:EE:FF --preset moj-peq      # najpierw posł
 python3 -m a1000eq write AA:BB:CC:DD:EE:FF --slot 2 --preset moj-peq --select
 ```
 
-`--band TYP:CZĘSTOTLIWOŚĆ:WZMOCNIENIE:Q` można podać do 10 razy. TYP to `peaking`, `low_shelf`
+`--band TYP:CZĘSTOTLIWOŚĆ:WZMOCNIENIE:Q` można powtarzać. TYP to `peaking`, `low_shelf`
 albo `high_shelf`; częstotliwość 20–20000 Hz, wzmocnienie −12…+10 dB, Q 0.3–10. Nie łączy się
-z `--set` ani `--extra`. Niewykorzystane pasma narzędzie wypełnia pasmami 0 dB, które nie
-zmieniają dźwięku. Przy półkach Q około 0,7 daje łagodne zbocze, a wyższe Q dodaje garb przy
-częstotliwości granicznej. 10 pasm to najwięcej, ile sprawdzono na sprzęcie; nie wiadomo, czy firmware
-przyjmie więcej. Wszystkie trzy typy filtrów zgadzają się co do bajtu z biblioteką aplikacji.
+z `--set` ani `--extra`. Jeśli pasm jest mniej niż 10, narzędzie dopełnia je pasmami 0 dB,
+które nie zmieniają dźwięku. Przy półkach Q około 0,7 daje łagodne zbocze, a wyższe Q dodaje garb przy
+częstotliwości granicznej. Wszystkie trzy typy filtrów zgadzają się co do bajtu z biblioteką aplikacji, od 1 do 15 pasm.
+
+**Ile pasm.** Firmware przyjmuje do 15 pasm, ale przy odczycie slotu słuchawki zwracają
+najwyżej 1000 bajtów. Rekord 11 pasm ma 924 bajty, a 12 pasm miałby 1004. Dlatego narzędzie
+zapisuje najwyżej 11 pasm: wszystko, co zapisze, odczytuje z powrotem i porównuje co do bajtu,
+a kopia zapasowa ma sens tylko wtedy, gdy jest kompletna. Presety z 12–15 pasmami działają
+przez `live`, które gra je do zmiany presetu albo wyłączenia słuchawek; `write` ich odmawia.
 
 **Duże podbicia i głębokie cięcia.** Procesor liczy na liczbach stałoprzecinkowych, więc
 biblioteka PEQ aplikacji pilnuje, żeby sygnał w każdym filtrze mieścił się w zakresie. Jeśli
@@ -213,7 +219,8 @@ presetów, samotest generatora oraz zgodność generatora z wynikami wzorcowymi 
   której opiera się to narzędzie. Autor tego projektu rozpracował polecenia RACE, klucze i formaty
   slotów EQ oraz układ pasm w aplikacji. Jego generator PEQ posłużył jako wzorzec, z którym
   porównano wbudowany generator. To repozytorium jest niezależną implementacją i nie zawiera kodu
-  z tamtego projektu.
+  z tamtego projektu. Fakty o protokole, na których się opiera (numery poleceń, układ rekordów,
+  limit 15 pasm i 1000 bajtów odczytu), pochodzą z jego dokumentacji.
 
 ## Licencja
 

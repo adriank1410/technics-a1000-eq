@@ -6,7 +6,7 @@ published in feiudfyg/technics-rev (see README, Credits).
 from __future__ import annotations
 
 import struct
-from dataclasses import dataclass
+from typing import NamedTuple
 
 # Frame header bytes
 HEAD = 0x05
@@ -30,6 +30,9 @@ SLOT_KEYS = {1: (0xE42C, 0xEF00), 2: (0xE42D, 0xEF01), 3: (0xE42E, 0xEF02)}
 GROUP_INDEX = {1: 3, 2: 10, 3: 11}
 
 COEF_9, COEF_10 = 764, 844          # coefficient record sizes for 9 / 10 bands
+NV_READ_MAX = 1000                  # an NV read returns at most this many value bytes
+MAX_SLOT_BANDS = 11                 # largest slot record that can still be read back whole
+MAX_LIVE_BANDS = 15                 # largest record the realtime EQ accepts (16 times out)
 UI_9 = 167                          # 9-band UI record size (what the app shows)
 
 # The app's 8 sliders drive 9 fixed bands: (type, freq, Q); band 0 follows slider 0 at -0.5x.
@@ -41,45 +44,47 @@ SLIDER_BANDS = [(PEAKING, 20, 1.0), (LOW_SHELF, 110, 1.0), (PEAKING, 250, 3.0), 
 SLIDER_LABELS = ["110", "250", "500", "1k", "2.5k", "4k", "8k", "12k"]
 
 
+_HEADER = struct.Struct("<BBHH")       # start byte, kind, length (id + body), RACE id
+
+
 def build(race_id: int, payload: bytes = b"") -> bytes:
-    payload = bytes(payload)
-    return struct.pack("<BBHH", HEAD, CMD, len(payload) + 2, race_id) + payload
+    """A command frame that asks for a reply."""
+    return _HEADER.pack(HEAD, CMD, 2 + len(payload), race_id) + bytes(payload)
 
 
-@dataclass
-class Frame:
-    raw: bytes
-
-    @property
-    def kind(self) -> int:
-        return self.raw[1]
-
-    @property
-    def race_id(self) -> int:
-        return self.raw[4] | (self.raw[5] << 8)
+class Frame(NamedTuple):
+    kind: int           # RESPONSE, INDICATION, ...
+    race_id: int
+    body: bytes         # everything after the RACE id
 
     @property
     def status(self) -> int | None:
-        return self.raw[6] if self.kind in (RESPONSE, INDICATION) and len(self.raw) > 6 else None
+        """First body byte of a response or indication (0 = OK)."""
+        if self.kind in (RESPONSE, INDICATION) and self.body:
+            return self.body[0]
+        return None
 
 
 def take(buf: bytearray) -> Frame | None:
     """Remove and return the first complete frame in buf (junk before it is dropped)."""
-    while buf:
-        while buf and buf[0] not in HEADS:
-            del buf[0]
-        if len(buf) < 4:
+    while True:
+        starts = [k for k in (buf.find(h) for h in HEADS) if k >= 0]
+        if not starts:
+            buf.clear()
             return None
-        length = buf[2] | (buf[3] << 8)
-        if not 2 <= length <= 8192:
-            del buf[0]
+        del buf[:min(starts)]
+        if len(buf) < _HEADER.size:
+            return None
+        _, kind, length, race_id = _HEADER.unpack_from(buf)
+        if length < 2 or length > 8192:            # not a real header: skip this byte
+            del buf[:1]
             continue
-        if len(buf) < 4 + length:
+        end = 4 + length
+        if len(buf) < end:
             return None
-        raw = bytes(buf[:4 + length])
-        del buf[:4 + length]
-        return Frame(raw)
-    return None
+        body = bytes(buf[_HEADER.size:end])
+        del buf[:end]
+        return Frame(kind, race_id, body)
 
 
 # --- EQ records -------------------------------------------------------------
@@ -93,13 +98,15 @@ def slider_bands(sliders: list[float]) -> list[tuple[int, float, float, float]]:
 
 
 def build_ui(bands: list[tuple[int, float, float, float]]) -> bytes:
-    """UI record: 5 header bytes, then per band enable, type and four int32 values x100."""
-    out = bytearray(5)
+    """UI record: 5 zero header bytes, then 18 bytes per band: enabled, type, and
+    frequency, gain, bandwidth (frequency / Q) and Q, each as int32 x100 (truncated)."""
+    def x100(v: float) -> int:
+        return int(v * 100)
+    record = bytes(5)
     for typ, freq, gain, q in bands:
-        bw = freq / q if q else freq
-        out += bytes([1, typ]) + struct.pack("<iiii", int(freq * 100), int(gain * 100),
-                                             int(bw * 100), int(q * 100))
-    return bytes(out)
+        width = freq / q if q else freq
+        record += struct.pack("<BB4i", 1, typ, x100(freq), x100(gain), x100(width), x100(q))
+    return record
 
 
 def parse_ui(blob: bytes) -> list[dict] | None:
@@ -151,6 +158,11 @@ def reorder_rates(coef: bytes, order: list[int]) -> bytes:
     if sorted(blocks) != sorted(order):
         raise ValueError("rate ids differ")
     return coef[:4] + b"".join(blocks[r] for r in order)
+
+
+def coef_size(bands: int) -> int:
+    """Coefficient record size: 4 header bytes, then 4 rate blocks of 4 + 2 * (10 * bands + 3)."""
+    return 44 + 80 * bands
 
 
 def band_count(coef: bytes) -> int:
