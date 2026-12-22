@@ -7,6 +7,8 @@ import json
 import os
 import re
 import sys
+import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -16,7 +18,7 @@ from helpers import APP_ORDER, HERE, MAC, SLIDERS, Env, app_slot  # noqa: E402
 from a1000eq import cli, peq, store  # noqa: E402
 from a1000eq import protocol as p  # noqa: E402
 from a1000eq.generate import NEUTRAL, GenError, generate, parse_band  # noqa: E402
-from a1000eq.transport import Blocked, Policy  # noqa: E402
+from a1000eq.transport import Blocked, BridgeError, Link, Policy  # noqa: E402
 
 ROOT = Path(HERE).parent
 
@@ -118,6 +120,14 @@ class ProtocolTest(unittest.TestCase):
         gen = p.reorder_rates(coef, [1, 2, 5, 6])
         self.assertEqual(p.reorder_rates(gen, APP_ORDER), coef)
 
+    def test_damaged_record_is_a_value_error(self):
+        coef, _ = app_slot(SLIDERS[1])
+        for bad in (b"", b"\x04", bytes(4), b"\x04\x00\x00\x00\x01", coef[:-1], coef[:300], coef + b"\x00"):
+            with self.assertRaises(ValueError):
+                p.band_count(bad)
+            with self.assertRaises(ValueError):
+                p.reorder_rates(bad, APP_ORDER)
+
 
 class StoreTest(unittest.TestCase):
     def setUp(self):
@@ -147,6 +157,27 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(store.normalize_mac("aa-bb-cc-dd-ee-ff"), MAC)
         with self.assertRaises(ValueError):
             store.normalize_mac("AA:BB:CC")
+        with self.assertRaises(ValueError):
+            store.normalize_mac(MAC + "\n")
+
+    def test_damaged_backup_stops_the_search(self):
+        """A later backup may hold a preset of ours, so it must not silently stand in for the original."""
+        self.backup("probe_20260201_000000.json")
+        path = store.device_dir(MAC) / "backups" / "probe_20260101_000000.json"
+        coef, ui = (store.b64(x) for x in app_slot(SLIDERS[1]))
+        good = {"coef": coef, "ui": ui, "double_read_identical": True}
+        wrong_rate = bytearray(app_slot(SLIDERS[1])[0])
+        wrong_rate[4] = 9
+        for data in ("{broken", "[]", {"mac": MAC, "slots": []}, {"mac": MAC, "slots": {"1": "x"}},
+                     {"mac": MAC, "slots": {"1": {"double_read_identical": True}}},
+                     {"mac": MAC, "slots": {"1": dict(good, coef="A")}},
+                     {"mac": MAC, "slots": {"1": dict(good, coef=store.b64(bytes(p.COEF_9)))}},
+                     {"mac": MAC, "slots": {"1": dict(good, coef=store.b64(bytes(wrong_rate)))}}):
+            path.write_text(data if isinstance(data, str) else json.dumps(data))
+            with self.assertRaisesRegex(store.StoreError, path.name):
+                store.original_slot(MAC, 1)
+        path.rename(path.with_name("probe_20260301_000000.json"))        # newer than the one used: no matter
+        self.assertEqual(store.original_slot(MAC, 1)[2].name, "probe_20260201_000000.json")
 
 
 class CliTest(unittest.TestCase):
@@ -254,6 +285,158 @@ class CliTest(unittest.TestCase):
         code, _ = run("write", MAC, "--slot", "1", "--preset", "t")
         self.assertIn("run `probe` first", code)
         self.assertEqual(self.env.read()["log"], [])
+
+    def test_probe_saves_a_backup_despite_a_damaged_slot(self):
+        st = self.env.read()
+        st["slots"]["3"]["coef"] = store.b64(b"\x04\x00\x00\x00\x01")
+        self.env.write(st)
+        code, out = run("probe", MAC)
+        self.assertIsNone(code, out)
+        self.assertIn("Custom 3 (active): ? bands", out)
+        self.assertIsNotNone(store.original_slot(MAC, 1))
+        self.assertIsNone(store.original_slot(MAC, 3))
+
+    def test_slot_malformed_on_the_headset_does_not_block_the_others(self):
+        st = self.env.read()
+        good = st["slots"]["1"]["coef"]
+        st["slots"]["1"]["coef"] = store.b64(bytes(p.COEF_9))
+        self.env.write(st)
+        self.assertIsNone(run("probe", MAC)[0])
+        self.assertIsNone(store.original_slot(MAC, 1))
+        self.assertIsNone(run("make-preset", MAC, "n", "--base-slot", "2")[0])
+        st = self.env.read()
+        st["slots"]["1"]["coef"] = good                                   # repaired by the app
+        self.env.write(st)
+        self.assertIsNone(run("probe", MAC)[0])
+        self.assertIsNone(run("restore", MAC, "--slot", "1")[0])
+
+    def test_damaged_presets_file_gives_a_message(self):
+        run("probe", MAC)
+        path = store.presets_path(MAC)
+        entry = store.presets(MAC)["t"]
+        for text in ("{broken", "[]", '{"t": 1}'):
+            path.write_text(text)
+            for args in (["presets", MAC], ["live", MAC, "--preset", "t"],
+                         ["write", MAC, "--slot", "1", "--preset", "t"]):
+                code, _ = run(*args)
+                self.assertIn("presets.json", str(code), (text, args))
+        for bad in ({"sliders": None}, {"sliders": ["x"] * 8}, {"extra": None}, {"extra": [[1]]}, {"bands": 5},
+                    {"bands": [[1]]}):
+            path.write_text(json.dumps({"t": dict(entry, **bad), "good": entry}))
+            code, out = run("presets", MAC)
+            self.assertIsNone(code, bad)
+            self.assertIn("t: damaged", out)
+            self.assertIn("good: test", out)
+        path.write_text(json.dumps({"t": {"desc": "no record"}, "good": entry}))
+        self.assertIn("is damaged", run("live", MAC, "--preset", "t")[0])
+        for bad in ({"coef": "AAAA"}, {"coef": "A"}, {"coef": None}, {"sliders": ["x"] * 8}, {"sliders": None}):
+            path.write_text(json.dumps({"t": dict(entry, **bad)}))
+            for args in (["live", MAC, "--preset", "t"], ["write", MAC, "--slot", "1", "--preset", "t"]):
+                code, _ = run(*args)
+                self.assertIn("is damaged", str(code), (bad, args))
+        self.assertNotIn(p.NV_WRITE, self.env.sent_ids())
+        self.assertNotIn(p.PEQ_REALTIME, self.env.sent_ids())
+
+    def test_damaged_written_record_is_ignored(self):
+        run("probe", MAC)
+        run("write", MAC, "--slot", "1", "--preset", "t")
+        path = store.device_dir(MAC) / "written" / "slot1.json"
+        for text in ("", "[]", '{"what": "t"}', '{"what": "t", "coef": "A", "ui": ""}'):
+            path.write_text(text)
+            code, out = run("check", MAC, "--slot", "1")
+            self.assertIsNone(code, out)
+            self.assertIn("unknown content", out)
+        self.assertIsNone(run("probe", MAC)[0])
+        self.assertIsNone(run("restore", MAC, "--slot", "1")[0])          # the way out still works
+        self.assertEqual(self.env.slot(1), app_slot(SLIDERS[1]))
+
+    def test_select_is_checked_after_write(self):
+        run("probe", MAC)
+        self.env.update(ignore_select=True)
+        code, out = run("write", MAC, "--slot", "2", "--preset", "t", "--select")
+        self.assertIn("still reports preset index 11", str(code))
+        self.assertNotIn("now active", out)
+        self.assertIsNotNone(store.written(MAC, 2))                       # the write itself is on record
+
+    def test_live_with_only_custom_3_original(self):
+        st = self.env.read()
+        for slot in ("1", "2"):
+            st["slots"][slot]["ui"] = store.b64(bytes(p.UI_9))
+        self.env.write(st)
+        run("probe", MAC)
+        code, out = run("live", MAC, "--preset", "t")
+        self.assertIsNone(code, out)
+
+    def test_empty_sliders_argument(self):
+        code, _ = run("make-preset", MAC, "x", "--sliders", "")
+        self.assertIn("exactly 8 slider values", code)
+        code, _ = run("make-preset", MAC, "x", "--sliders", "", "--set", "12k=-6")
+        self.assertIn("exactly 8 slider values", code)
+
+    def test_restore_never_takes_a_preset_of_ours_for_the_original(self):
+        run("probe", MAC)
+        first = store.backups(MAC)[0]
+        run("make-preset", MAC, "n", "--sliders", "0 0 0 0 0 0 0 -3")     # 9 bands, like an app-made slot
+        self.assertIsNone(run("write", MAC, "--slot", "1", "--preset", "n")[0])
+        ours = self.env.slot(1)
+        self.assertIsNone(run("probe", MAC)[0])
+        content = first.read_text()
+        first.write_text("{broken")
+        code, _ = run("restore", MAC, "--slot", "1")
+        self.assertIn(first.name, str(code))
+        self.assertEqual(self.env.slot(1), ours)
+        n = len(store.backups(MAC))
+        code, out = run("probe", MAC)                                     # still saves a new backup
+        self.assertIsNone(code, out)
+        self.assertEqual(len(store.backups(MAC)), n + 1)
+        first.unlink()                                                    # moved away: still not an original
+        code, _ = run("restore", MAC, "--slot", "1")
+        self.assertIn("no clean backup", str(code))
+        first.write_text(content)
+        self.assertIsNone(run("restore", MAC, "--slot", "1")[0])
+        self.assertEqual(self.env.slot(1), app_slot(SLIDERS[1]))
+
+    def test_control_characters_in_firmware_are_not_printed(self):
+        self.env.update(firmware="JPC\x1b]0;x\x07")
+        code, out = run("probe", MAC)
+        self.assertIsNone(code, out)
+        self.assertNotIn("\x1b", out)
+        self.assertNotIn("\x07", out)
+
+
+class LinkTest(unittest.TestCase):
+    """Small stand-in bridges, for what the simulated headset does not do."""
+
+    def bridge(self, *lines):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, "bridge.py")
+        with open(path, "w") as f:
+            f.write("\n".join(("import sys, time",) + lines))
+        return path
+
+    def test_open_cleans_up_when_the_bridge_dies_after_connecting(self):
+        link = Link(MAC, verbose=False, bridge=self.bridge(
+            "print('connected: x', file=sys.stderr, flush=True)", "time.sleep(0.2)"))
+        with self.assertRaises(BridgeError):
+            link.open()
+        self.assertTrue(link._bridge_proc.stdin.closed)
+
+    def test_log_pump_survives_a_closed_pipe(self):
+        link = Link(MAC, verbose=False)
+        pipe = io.BytesIO()
+        pipe.close()
+        link._bridge_proc = types.SimpleNamespace(stderr=pipe)
+        link._pump_log()                                # close() may pull the pipe away while it reads
+
+    def test_control_characters_in_the_log_are_not_printed(self):
+        link = Link(MAC, bridge=self.bridge(
+            "print('device: \\x1b]0;x\\x07 name', file=sys.stderr, flush=True)",
+            "print('connected: x', file=sys.stderr, flush=True)", "sys.stdin.read()"))
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log), link:
+            pass
+        self.assertIn("[bridge] device: ?]0;x? name", log.getvalue())
 
 
 # sha256 of the records the Technics app's own PEQ library produced for these settings

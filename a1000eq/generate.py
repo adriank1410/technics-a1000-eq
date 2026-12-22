@@ -36,7 +36,7 @@ def generate(bands: list[tuple[int, float, float, float]]) -> bytes:
     if peq.ambiguous(bands):
         raise GenError("one cut sits right at the level where the app's library changes how it stores "
                        "the filters, and which way it goes there is not known; change a slider by 1 dB, "
-                       "or the extra band or one of your own bands by 0.1 dB")
+                       "or an extra band or one of your own bands by 0.1 dB")
     return peq.coefficients(bands)
 
 

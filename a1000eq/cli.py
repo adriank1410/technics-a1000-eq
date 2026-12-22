@@ -9,7 +9,7 @@ from . import device as dev
 from . import protocol as p
 from . import store
 from .generate import GenError, check_sliders, make_parametric, make_preset, parse_band, parse_extra
-from .transport import BridgeError, Blocked, Link, Policy
+from .transport import BridgeError, Blocked, Link, Policy, printable
 
 
 def fail(msg: str) -> None:
@@ -19,7 +19,7 @@ def fail(msg: str) -> None:
 def describe(coef: bytes, ui: bytes) -> str:
     try:
         bands = p.band_count(coef)
-    except (ValueError, IndexError):
+    except ValueError:
         bands = "?"
     sliders = p.sliders_from_ui(ui)
     s = " ".join(f"{l}:{v:+g}" for l, v in zip(p.SLIDER_LABELS, sliders)) if sliders else "custom UI record"
@@ -31,7 +31,7 @@ def slot_state(mac: str, slot: int, coef: bytes, ui: bytes) -> str:
     w = store.written(mac, slot)
     if orig and (coef, ui) == orig[:2]:
         return "original (as in the backup)"
-    if w and (coef, ui) == (store.unb64(w["coef"]), store.unb64(w["ui"])):
+    if w and (coef, ui) == (w["coef"], w["ui"]):
         return f"written by this tool: {w['what']}"
     if len(coef) == p.COEF_9:
         return "changed in the app (9 bands; any extra or own bands are gone)"
@@ -55,6 +55,21 @@ def need_original(mac: str, slot: int):
     return orig
 
 
+def need_preset(mac: str, name: str) -> tuple[dict, bytes]:
+    """A saved preset and its coefficient record, checked before anything is sent."""
+    entry = store.presets(mac).get(name)
+    if not entry:
+        fail(f"unknown preset {name!r}; see `presets`")
+    try:
+        coef = store.unb64(entry["coef"])
+        p.check_rates(coef)
+        check_sliders(entry["sliders"])
+        entry["desc"]
+    except (KeyError, ValueError, TypeError, GenError):
+        fail(f"preset {name!r} is damaged; make it again with `make-preset`")
+    return entry, coef
+
+
 # --- commands -----------------------------------------------------------------
 
 def cmd_probe(a) -> None:
@@ -65,7 +80,7 @@ def cmd_probe(a) -> None:
         if report["firmware"] is None or report["battery"] is None:
             fail("no reply to the firmware or battery query; nothing saved, try again")
         report["active_group"] = dev.active_group(link)
-        print(f"firmware: {report['firmware']}  battery: {report['battery']}%  "
+        print(f"firmware: {printable(report['firmware'])}  battery: {report['battery']}%  "
               f"active preset index: {report['active_group']}")
         for slot in p.SLOT_KEYS:
             coef, ui, same = dev.read_slot_twice(link, slot)
@@ -73,8 +88,18 @@ def cmd_probe(a) -> None:
                                           "double_read_identical": same}
             active = " (active)" if p.GROUP_INDEX[slot] == report["active_group"] else ""
             print(f"Custom {slot}{active}: {describe(coef, ui)}; double read identical: {same}")
-            if store.original_slot(a.mac, slot) or store.written(a.mac, slot):
-                print(f"   state: {slot_state(a.mac, slot, coef, ui)}")
+            try:
+                p.check_rates(coef)
+            except ValueError:
+                report["slots"][str(slot)]["malformed"] = True           # so on the headset: the file is fine
+            w = store.written(a.mac, slot)
+            if w and (coef, ui) == (w["coef"], w["ui"]):
+                report["slots"][str(slot)]["written_by_tool"] = True      # never to pass for an original
+            try:
+                if store.original_slot(a.mac, slot) or w:
+                    print(f"   state: {slot_state(a.mac, slot, coef, ui)}")
+            except store.StoreError as e:
+                print(f"   state unknown: {e}")
     path = store.save_backup(a.mac, report)
     print(f"saved: {path}\nNothing was written to the headphones.")
 
@@ -87,12 +112,10 @@ def cmd_check(a) -> None:
 
 
 def cmd_write(a) -> None:
-    entry = store.presets(a.mac).get(a.preset)
-    if not entry:
-        fail(f"unknown preset {a.preset!r}; see `presets`")
+    entry, coef = need_preset(a.mac, a.preset)
     orig_coef, orig_ui, _ = need_original(a.mac, a.slot)
     order = [r for r, _ in p.coef_rates(orig_coef)]
-    new_coef = p.reorder_rates(store.unb64(entry["coef"]), order)
+    new_coef = p.reorder_rates(coef, order)
     if p.band_count(new_coef) > p.MAX_SLOT_BANDS:
         fail(f"{a.preset} has {p.band_count(new_coef)} bands; the firmware may take up to 15, but "
              f"only records of up to {p.MAX_SLOT_BANDS} bands can be read back to verify them, so this "
@@ -119,7 +142,10 @@ def cmd_write(a) -> None:
         print(f"Custom {a.slot} written and verified: {a.preset} ({entry['desc']})")
         if a.select:
             dev.select_group(link, p.GROUP_INDEX[a.slot])
-            print(f"Custom {a.slot} is now active (index {dev.active_group(link)})")
+            index = dev.active_group(link)
+            if index != p.GROUP_INDEX[a.slot]:
+                fail(f"the headset still reports preset index {index}; try `select --slot {a.slot}`")
+            print(f"Custom {a.slot} is now active (index {index})")
     print("In the app only switch presets: moving a slider rewrites the slot with the app's own bands.")
 
 
@@ -133,11 +159,11 @@ def cmd_restore(a) -> None:
 
 
 def cmd_live(a) -> None:
-    entry = store.presets(a.mac).get(a.preset)
-    if not entry:
-        fail(f"unknown preset {a.preset!r}; see `presets`")
-    orig = store.original_slot(a.mac, 1) or need_original(a.mac, 2)
-    coef = p.reorder_rates(store.unb64(entry["coef"]), [r for r, _ in p.coef_rates(orig[0])])
+    _, coef = need_preset(a.mac, a.preset)
+    orig = next(filter(None, (store.original_slot(a.mac, slot) for slot in p.SLOT_KEYS)), None)
+    if not orig:
+        fail("no clean backup of an app-made slot: run `probe` first")
+    coef = p.reorder_rates(coef, [r for r, _ in p.coef_rates(orig[0])])
     with Link(a.mac, Policy(realtime=True)) as link:
         gate(link, a.unverified_firmware)
         dev.realtime(link, coef)
@@ -159,18 +185,24 @@ def cmd_select(a) -> None:
         fail("read-back does not show the selected preset")
 
 
+def preset_text(e: dict) -> str:
+    if e.get("bands"):
+        bands = "\n   ".join(f"{t} {f:g} Hz {g:+g} dB Q{q:g}" for t, f, g, q in e["bands"])
+        return f"{e['desc']}\n   own bands (app sliders at 0):\n   {bands}"
+    extra = ", ".join(f"{f:g} Hz {g:+g} dB Q{q:g}" for f, g, q in e["extra"]) or "none"
+    sl = " ".join(f"{l}:{v:+g}" for l, v in zip(p.SLIDER_LABELS, e["sliders"]))
+    return f"{e['desc']}\n   sliders {sl}\n   extra bands: {extra}"
+
+
 def cmd_presets(a) -> None:
     data = store.presets(a.mac)
     if not data:
         print("no presets yet: see `make-preset`")
     for name, e in data.items():
-        if e.get("bands"):
-            bands = "\n   ".join(f"{t} {f:g} Hz {g:+g} dB Q{q:g}" for t, f, g, q in e["bands"])
-            print(f"{name}: {e['desc']}\n   own bands (app sliders at 0):\n   {bands}")
-            continue
-        extra = ", ".join(f"{f:g} Hz {g:+g} dB Q{q:g}" for f, g, q in e["extra"]) or "none"
-        sl = " ".join(f"{l}:{v:+g}" for l, v in zip(p.SLIDER_LABELS, e["sliders"]))
-        print(f"{name}: {e['desc']}\n   sliders {sl}\n   extra bands: {extra}")
+        try:
+            print(f"{name}: {preset_text(e)}")
+        except (KeyError, TypeError, ValueError):
+            print(f"{name}: damaged; make it again with `make-preset`")
 
 
 def cmd_make_preset(a) -> None:
@@ -183,11 +215,12 @@ def cmd_make_preset(a) -> None:
               f"(self-test matched Custom {entry['self_test_slots']} byte for byte)")
         return
     try:
-        if a.sliders:
+        if a.sliders is not None:
             sliders = [float(x) for x in a.sliders.replace(",", " ").split()]
         else:
             orig = need_original(a.mac, a.base_slot)
             sliders = p.sliders_from_ui(orig[1])
+        check_sliders(sliders)
         for item in a.set or []:
             label, _, value = item.partition("=")
             if label not in p.SLIDER_LABELS:
@@ -255,7 +288,7 @@ def main(argv=None) -> None:
                "make-preset": cmd_make_preset}[a.cmd]
     try:
         handler(a)
-    except (BridgeError, Blocked, dev.DeviceError, GenError) as e:
+    except (BridgeError, Blocked, dev.DeviceError, store.StoreError, GenError) as e:
         fail(str(e))
 
 
