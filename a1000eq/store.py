@@ -5,16 +5,21 @@ import base64
 import json
 import os
 import re
+import sys
 import time
 from pathlib import Path
 
 from . import protocol as p
 
-MAC_RE = re.compile(r"^[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}$")
+MAC_RE = re.compile(r"[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}")
+
+
+class StoreError(RuntimeError):
+    """A file of ours is damaged."""
 
 
 def normalize_mac(mac: str) -> str:
-    if not MAC_RE.match(mac):
+    if not MAC_RE.fullmatch(mac):
         raise ValueError(f"not a Bluetooth address: {mac!r} (expected AA:BB:CC:DD:EE:FF)")
     return mac.upper().replace("-", ":")
 
@@ -61,21 +66,29 @@ def backups(mac: str) -> list[Path]:
 
 
 def original_slot(mac: str, slot: int) -> tuple[bytes, bytes, Path] | None:
-    """Oldest clean app-made (9-band, 764/167 bytes, double-read identical) copy of a slot."""
+    """Oldest clean app-made (9-band, 764/167 bytes, double-read identical) copy of a slot.
+
+    A damaged file stops the search: a later backup may hold a preset this tool wrote, which must not
+    pass for the original."""
     want = normalize_mac(mac)
     for path in backups(mac):
         try:
             d = json.loads(path.read_text())
-        except (OSError, ValueError):
-            continue
-        s = d.get("slots", {}).get(str(slot))
-        if d.get("mac") != want or not s or not s.get("double_read_identical"):
-            continue
-        coef, ui = unb64(s["coef"]), unb64(s["ui"])
-        sliders = p.sliders_from_ui(ui)
-        if (len(coef) == p.COEF_9 and len(ui) == p.UI_9 and sliders is not None
-                and p.build_ui(p.slider_bands(sliders)) == ui):    # this tool rebuilds it byte for byte
-            return coef, ui, path
+            if d["mac"] != want:
+                continue
+            s = d["slots"][str(slot)]
+            if not s["double_read_identical"] or s.get("written_by_tool") or s.get("malformed"):
+                continue
+            coef, ui = unb64(s["coef"]), unb64(s["ui"])
+            sliders = p.sliders_from_ui(ui)
+            if (len(coef) == p.COEF_9 and len(ui) == p.UI_9 and sliders is not None
+                    and p.build_ui(p.slider_bands(sliders)) == ui):    # this tool rebuilds it byte for byte
+                p.check_rates(coef)
+                return coef, ui, path
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            raise StoreError(f"backup {path} is damaged or unreadable, and it may hold the original Custom {slot}. "
+                             "Repair it if you can. To go on without it, move it away but keep it: it may hold "
+                             "the other originals too, and a later backup may not hold the original") from e
     return None
 
 
@@ -83,7 +96,15 @@ def original_slot(mac: str, slot: int) -> tuple[bytes, bytes, Path] | None:
 
 def written(mac: str, slot: int) -> dict | None:
     path = device_dir(mac) / "written" / f"slot{slot}.json"
-    return json.loads(path.read_text()) if path.exists() else None
+    if not path.exists():
+        return None
+    try:
+        d = json.loads(path.read_text())
+        return {"what": d["what"], "coef": unb64(d["coef"]), "ui": unb64(d["ui"])}
+    except (OSError, ValueError, KeyError, TypeError):
+        # Only a label for what the slot holds: without it `write` asks for `restore`, which clears it.
+        print(f"warning: ignoring the damaged file {path}", file=sys.stderr)
+        return None
 
 
 def set_written(mac: str, slot: int, what: str, coef: bytes, ui: bytes) -> None:
@@ -104,7 +125,15 @@ def presets_path(mac: str) -> Path:
 
 def presets(mac: str) -> dict:
     path = presets_path(mac)
-    return json.loads(path.read_text()) if path.exists() else {}
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        data = None
+    if not isinstance(data, dict) or not all(isinstance(e, dict) for e in data.values()):
+        raise StoreError(f"{path} is damaged or unreadable; repair it, or move it away and make the presets again")
+    return data
 
 
 def save_preset(mac: str, name: str, entry: dict) -> None:

@@ -1,7 +1,7 @@
 """Stand-in for bridge/rfcomm_bridge: a simulated headset driven by a JSON state file.
 
 State file (path in FAKE_STATE): firmware, battery, group, slots {"1": {"coef", "ui"}},
-optional "fail_connect", "reject_writes", "no_version"; every received frame is
+optional "fail_connect", "reject_writes", "ignore_select", "no_version"; every received frame is
 appended to "log" as hex.
 """
 import base64
@@ -47,7 +47,8 @@ def handle(frame):
     elif rid == p.PEQ_ACTIVE:
         reply(p.RESPONSE, rid, b"\x00\x00\x00" + bytes([s["group"]]))
     elif rid == p.PEQ_SELECT:
-        s["group"] = body[2]
+        if not s.get("ignore_select"):
+            s["group"] = body[2]
         reply(p.RESPONSE, rid, b"\x00")
     elif rid == p.NV_READ:
         slot, i = KEYS[body[0] | (body[1] << 8)]

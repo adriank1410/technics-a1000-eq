@@ -20,6 +20,11 @@ SLOT_SIZES = {p.coef_size(n) for n in range(9, p.MAX_SLOT_BANDS + 1)}
 LIVE_SIZES = {p.coef_size(n) for n in range(9, p.MAX_LIVE_BANDS + 1)}
 
 
+def printable(text: str) -> str:
+    """Text from the headset with control characters replaced, so it cannot drive the terminal."""
+    return "".join(c if c.isprintable() else "?" for c in text)
+
+
 class Blocked(PermissionError):
     """A frame was refused by the allowlist before anything was sent."""
 
@@ -100,14 +105,17 @@ class Link:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
         for target in (self._pump_frames, self._pump_log):
             threading.Thread(target=target, daemon=True).start()
-        give_up = time.monotonic() + timeout
-        while not self._ready.wait(0.1):
-            code = proc.poll()
-            if code is not None or time.monotonic() > give_up:
-                self.close()
-                hint = " (exit 134: allow Bluetooth for your terminal app)" if code in (134, -6) else ""
-                raise BridgeError(f"bridge did not connect{hint}; see [bridge] lines above")
-        self.drain(0.5)
+        try:
+            give_up = time.monotonic() + timeout
+            while not self._ready.wait(0.1):
+                code = proc.poll()
+                if code is not None or time.monotonic() > give_up:
+                    hint = " (exit 134: allow Bluetooth for your terminal app)" if code in (134, -6) else ""
+                    raise BridgeError(f"bridge did not connect{hint}; see [bridge] lines above")
+            self.drain(0.5)
+        except BaseException:                          # __exit__ does not run if __enter__ fails
+            self.close()
+            raise
 
     def close(self) -> None:
         proc = self._bridge_proc
@@ -142,12 +150,15 @@ class Link:
         self._frames.put(self._EOF)
 
     def _pump_log(self) -> None:
-        for raw_line in self._bridge_proc.stderr:
-            line = raw_line.decode("utf-8", "replace").rstrip()
-            if line.startswith("connected:"):
-                self._ready.set()
-            if line and self.verbose:
-                print(f"[bridge] {line}", file=sys.stderr, flush=True)
+        try:
+            for raw_line in self._bridge_proc.stderr:
+                line = raw_line.decode("utf-8", "replace").rstrip()
+                if line.startswith("connected:"):
+                    self._ready.set()
+                if line and self.verbose:
+                    print(f"[bridge] {printable(line)}", file=sys.stderr, flush=True)
+        except (OSError, ValueError):                  # close() may close the pipe during a read
+            pass
 
     # -- frames --
     def send(self, frame: bytes) -> None:

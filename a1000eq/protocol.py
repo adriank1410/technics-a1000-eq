@@ -135,10 +135,14 @@ def sliders_from_ui(blob: bytes) -> list[float] | None:
 
 
 def coef_rates(coef: bytes) -> list[tuple[int, int]]:
-    """List (rate id, coefficient count) of a coefficient record; raises on bad structure."""
+    """List (rate id, coefficient count) of a coefficient record; ValueError on bad structure."""
+    if len(coef) < 4:
+        raise ValueError("coefficient record is too short")
     count = coef[0] | (coef[1] << 8)
     off, rates = 4, []
     for _ in range(count):
+        if off + 4 > len(coef):
+            raise ValueError("coefficient record ends early")
         rid, n = struct.unpack_from("<HH", coef, off)
         rates.append((rid, n))
         off += 4 + 2 * n
@@ -149,10 +153,8 @@ def coef_rates(coef: bytes) -> list[tuple[int, int]]:
 
 def reorder_rates(coef: bytes, order: list[int]) -> bytes:
     """Re-pack a coefficient record so its rate blocks follow `order`."""
-    count = coef[0] | (coef[1] << 8)
     off, blocks = 4, {}
-    for _ in range(count):
-        rid, n = struct.unpack_from("<HH", coef, off)
+    for rid, n in coef_rates(coef):
         blocks[rid] = coef[off:off + 4 + 2 * n]
         off += 4 + 2 * n
     if sorted(blocks) != sorted(order):
@@ -168,7 +170,16 @@ def coef_size(bands: int) -> int:
 def band_count(coef: bytes) -> int:
     """Bands per rate block: count = 10 * bands + 3."""
     rates = coef_rates(coef)
+    if not rates:
+        raise ValueError("coefficient record is empty")
     n = rates[0][1]
     if (n - 3) % 10 or any(c != n for _, c in rates):
         raise ValueError("unexpected coefficient count")
     return (n - 3) // 10
+
+
+def check_rates(coef: bytes) -> None:
+    """ValueError unless the record is well-formed and holds the four rate blocks, in any order."""
+    band_count(coef)
+    if sorted(r for r, _ in coef_rates(coef)) != [1, 2, 5, 6]:
+        raise ValueError("rate ids differ")
